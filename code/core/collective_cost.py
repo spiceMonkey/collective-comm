@@ -34,6 +34,21 @@ not a free one) and on a negative payload or latency; a group size or torus
 dimension that is not a whole number is always a ``ValueError``. (A no-op
 group returns ``0.0`` before its payload, latency and bandwidth are examined.)
 
+The circuit functions (``06_optical_circuit_switching.md``) take a different
+bandwidth each, named in every docstring, and passing the wrong one is silent:
+
+- ``two_way_ring_*``: the rank's whole budget ``B`` (both neighbours' circuits).
+- ``direct_exchange_*``: one pair, ``BW_pair`` (the circuits to one peer).
+- ``rewired_cost``, ``rotating_exchange``: one circuit, ``b``; the port count
+  is a separate argument.
+- ``ring_*`` / ``torus_*`` on a circuit wiring: one neighbour's circuits.
+
+``circuit_bw`` builds the first, the second and the last from a port count.
+Not every circuit function returns seconds: ``circuit_bw`` returns bytes per
+second, ``attach_win_range_bytes`` and ``attach_break_even_bytes`` bytes, and
+``reconfigurations_needed`` and ``exchange_rounds`` a count (``0`` for a
+no-op group).
+
 Pipelined variants
 ------------------
 For schedules that benefit from chunking (BC, Reduce, DBT AR), the
@@ -53,7 +68,7 @@ already are the asymptote, so no flag is exposed.
 
 import inspect
 import math
-from typing import Sequence
+from typing import Optional, Sequence
 
 
 # ---------------------------------------------------------------------------
@@ -980,7 +995,7 @@ def hierarchical_reduce_scatter_ring_ring(
 
 
 def _positive_int(x, what: str) -> int:
-    if not _whole(x) or x < 1:
+    if isinstance(x, bool) or not _whole(x) or x < 1:      # a bare True is a misplaced flag, not a count of one
         raise ValueError(f"{what} must be a positive integer, got {x!r}")
     return int(x)
 
@@ -996,7 +1011,7 @@ def circuit_bw(
     wired: int,
     used: int = 1,
     sharers: int = 1,
-    cap_Bps: float | None = None,
+    cap_Bps: Optional[float] = None,
 ) -> float:
     """Bandwidth one participant gets on a circuit fabric —
     ``06_optical_circuit_switching.md`` §2.1, §2.5.
@@ -1010,12 +1025,22 @@ def circuit_bw(
     number of participants that use the same circuits at that moment (1 for a
     rank that owns its ports; the ranks per block when the ports are a
     block's uplinks), and ``cap_Bps`` an optional per-participant limit such
-    as its own NIC rate (a scalar).
+    as its own NIC rate.
 
-    Examples: a one-way ring on a rank's own ports is ``wired=2, used=1``
-    (half the budget, because circuits are duplex and the predecessor's ports
-    only receive); a two-way ring is ``wired=used=2``; a direct exchange with
-    all ``G − 1`` peers at once is ``wired=used=G−1``.
+    Examples, each giving the bandwidth its cost function takes:
+
+    - one-way ring (``ring_*``): ``wired=2`` — one neighbour's circuits, half
+      the budget, because circuits are duplex and the predecessor's ports
+      only receive;
+    - two-way ring (``two_way_ring_*``): ``wired=2, used=2`` — the whole
+      budget ``B``;
+    - mesh (``direct_exchange_*``): ``wired=G−1`` — **one pair**; ``used`` stays
+      1 because those functions take ``BW_pair``, not the budget;
+    - hypercube or torus: ``wired`` = the number of neighbours.
+
+    A ring of two ranks is one pair holding every port: use ``wired=1`` for
+    ``G = 2``, in both ring forms. The function does not know ``G`` and cannot
+    check this.
     """
     ports = _positive_int(ports, "ports")
     wired = _positive_int(wired, "wired")
@@ -1031,7 +1056,12 @@ def circuit_bw(
     if cap_Bps is not None:
         if not _all(cap_Bps > 0):
             raise ValueError(f"bandwidth cap must be positive, got {cap_Bps!r}")
-        bw = min(bw, cap_Bps)
+        if hasattr(bw, "clip"):                 # an array of rates
+            bw = bw.clip(max=cap_Bps)
+        elif hasattr(cap_Bps, "clip"):          # a scalar rate, an array of caps
+            bw = cap_Bps.clip(max=bw)
+        else:
+            bw = min(bw, cap_Bps)
     return bw
 
 
@@ -1085,8 +1115,11 @@ def two_way_ring_all_reduce(
 
         t = 2·⌊G/2⌋·α_link + 2(G−1)/G · M / B
 
-    ``ring_all_reduce``'s BW term at the whole budget, with half its latency
-    steps. ``bw_Bps`` is the rank's whole budget ``B``.
+    ``ring_all_reduce``'s BW term at the whole budget, with about half its
+    latency steps (``2⌊G/2⌋`` against ``2(G−1)``). ``bw_Bps`` is the rank's
+    whole budget ``B``. For ``G = 2`` this is two steps of half a vector
+    each, the same count as ``ring_all_reduce``; one exchange of whole
+    vectors would save one ``α_link``.
     """
     if _noop(G):
         return 0.0
@@ -1272,7 +1305,8 @@ def attach_win_range_bytes(
 
     ``g`` counts as zero when the two per-byte times agree to one part in
     10¹², so that ``f·BW_path = BW_circuit`` is the equal-rate case whatever
-    the rounding of the division. Scalar arguments only.
+    the rounding of the division, and ``d`` counts as zero when ``t_R`` and
+    ``(h−1)·α_link`` agree to the same precision. Scalar arguments only.
     """
     _check_inputs(0.0, alpha_s, path_bw_Bps)
     _check_inputs(0.0, alpha_s, circuit_bw_Bps)
@@ -1280,11 +1314,16 @@ def attach_win_range_bytes(
     hops = _positive_int(hops, "hops")
     if not 0 <= read_fraction <= 1:
         raise ValueError(f"read_fraction must be in [0, 1], got {read_fraction!r}")
+    if alpha_s == math.inf:
+        raise ValueError("latency must be finite: both costs are unbounded and there is no range")
     per_byte_path, per_byte_circuit = 1.0 / path_bw_Bps, read_fraction / circuit_bw_Bps
     gain_per_byte = per_byte_path - per_byte_circuit
     if abs(gain_per_byte) <= 1e-12 * max(per_byte_path, per_byte_circuit):
         gain_per_byte = 0.0          # equal up to rounding: f·BW_path = BW_circuit
-    head_start = t_reconf_s - (hops - 1) * alpha_s
+    relay_latency = (hops - 1) * alpha_s
+    head_start = t_reconf_s - relay_latency
+    if math.isfinite(head_start) and abs(head_start) <= 1e-12 * max(t_reconf_s, relay_latency):
+        head_start = 0.0             # equal up to rounding: t_R = (h−1)·α_link
     if gain_per_byte > 0:
         return max(0.0, head_start / gain_per_byte), math.inf
     if head_start < 0:
@@ -1399,6 +1438,12 @@ def reconfigurations_needed(
     ``ValueError`` when one step's partners do not fit in the ports. For Bruck
     in a group that is not a power of two, partners that are the same rank
     (``i + 2^d`` and ``i − 2^e`` when ``2^d + 2^e = G``) are counted once.
+
+    The three hypercube algorithms are counted on ``⌈log₂ G⌉`` steps with a
+    new partner each, which is their schedule for a power-of-two ``G``. For
+    another ``G`` the count follows the closed forms' convention (§5) and is
+    not the count of a schedule that has been constructed; Bruck's count
+    holds for any ``G``.
     """
     _known_algorithm(algorithm)
     if _noop(G):
@@ -1446,16 +1491,30 @@ def rewired_cost(
     each rewiring and is an upper bound.
 
     Fixed wiring is the case ``n_R = 0``: when ``⌊ports/k⌋`` holds every
-    partner the algorithm uses, nothing is rewired and the result is the
-    hypercube wiring of §2.2 (the same closed form at ``k·b``) whatever
-    ``t_reconf_s`` is — §4.7.
+    partner the algorithm uses and the first wiring is in place
+    (``preconfigured=True``, the default), nothing is rewired and the result
+    is the hypercube wiring of §2.2 (the same closed form at ``k·b``)
+    whatever ``t_reconf_s`` is — §4.7. ``preconfigured=False`` always charges
+    at least one ``t_R``.
+
+    ``k`` is not chosen for you, and the default of 1 leaves spare ports
+    dark: the wiring of §2.2 that uses the ports is ``k = ⌊ports/s⌋`` for
+    ``s`` partners, and the fully stacked schedule is ``k = ports``.
+
+    For a ``G`` that is not a power of two the three hypercube algorithms
+    keep ``⌈log₂ G⌉`` steps, as their closed forms do (§5): the result is an
+    estimate in that convention, neither a bound nor the cost of a schedule
+    that has been constructed. ``bruck_a2a`` is an upper bound there.
 
     ``overlap=True`` instead rewires each group of ``k`` ports as soon as its
     partner is no longer needed, while the other ports keep working: a step
     starts when the previous one has finished **and** its partners' circuits
     are up, ``t_R`` after their ports were released. It needs the per-step
     payloads, which are exact for power-of-two ``G`` only (``ValueError``
-    otherwise), and scalar arguments.
+    otherwise, unless nothing is rewired), and scalar arguments.
+
+    ``circuits_per_partner`` is a count: pass ``preconfigured`` and
+    ``overlap`` by name.
     """
     _known_algorithm(algorithm)
     if _noop(G):
@@ -1466,9 +1525,11 @@ def rewired_cost(
     w = _slots(ports, circuits_per_partner)
     k = int(circuits_per_partner)
     n_R = reconfigurations_needed(algorithm, G, ports, k, preconfigured)
+    base = _REWIRED[algorithm](M, G, alpha_s, k * bw_Bps)
+    if n_R == 0:
+        return base                      # fixed wiring, in either form and for any G
     if not overlap:
-        base = _REWIRED[algorithm](M, G, alpha_s, k * bw_Bps)
-        return base + n_R * t_reconf_s if n_R else base
+        return base + n_R * t_reconf_s
     if G & (G - 1):
         raise ValueError(f"overlap=True needs a power-of-two group size, got {G}")
 
@@ -1551,12 +1612,18 @@ def rotating_exchange(
     (the all-gather pass visits the configurations in reverse, so the turn
     costs no rewiring). ``bw_Bps`` (= b) is the rate of one circuit;
     ``BW_pair = ⌊ports/(G−1)⌋·b`` once every peer fits (``n_c = 1``, where this
-    equals the ``direct_exchange_*`` functions) and ``b`` otherwise. Every
-    port is either sending or dark, so rewirings cannot be overlapped. The
-    round count is that of a switch able to join any two ranks (see §4.4 for
-    a two-sided switch with an odd port count).
+    equals the ``direct_exchange_*`` functions) and ``b`` otherwise. That is
+    one circuit per pair in every round, so the result is an upper bound
+    whenever a round has fewer partners than ports: such a round could put
+    several circuits on each pair (``G = 6`` on 4 ports: 4 partners, then 1
+    partner on 4 circuits). The rounds are synchronized, so no port can be
+    rewired ahead of its partner's and rewirings cannot be overlapped. The
+    first configuration is taken as set before the exchange starts;
+    ``preconfigured=False`` charges one more ``t_R`` for it. The round count
+    is that of a switch able to join any two ranks (see §4.4 for a two-sided
+    switch with an odd port count).
     """
-    if passes not in (1, 2):
+    if isinstance(passes, bool) or passes not in (1, 2):
         raise ValueError(f"passes must be 1 (RS, AG, A2A) or 2 (AR), got {passes!r}")
     if _noop(G):
         return 0.0
@@ -1581,6 +1648,11 @@ def reconfiguration_break_even(
     Returns ``math.inf`` when no rewiring is needed and the rewired schedule
     is no slower, and ``0.0`` when the rewired schedule is slower even with
     instant rewiring. Scalar arguments only.
+
+    Valid for a cost that grows by ``n_R · t_R``: ``rewired_cost`` in its
+    waiting form and ``rotating_exchange``. The overlapped form hides part of
+    each rewiring, so its cost is not linear in ``t_R`` and its crossing lies
+    above this value; find it by evaluating ``rewired_cost(overlap=True)``.
     """
     if not _whole(n_reconf) or n_reconf < 0:
         raise ValueError(f"n_reconf must be a non-negative integer, got {n_reconf!r}")

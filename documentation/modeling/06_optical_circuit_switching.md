@@ -140,7 +140,7 @@ where $u \le w$ is the number of partners the step drives at once. When the port
    all ports used            2 ports unused            1 port unused
 ```
 
-In code this is `circuit_bw(ports, port_bw_Bps, wired, used=1, sharers=1, cap_Bps=None)`.
+In code this is `circuit_bw(ports, port_bw_Bps, wired, used=1, sharers=1, cap_Bps=None)`. The cost functions do not all take the same rate: the one-way ring and the torus take one neighbour's circuits (`wired` = the number of neighbours), the two-way ring the whole budget (`wired=2, used=2`), and the mesh functions of §2.3 one pair (`wired` $= G - 1$, with `used` left at 1). A ring of two ranks is a single pair, `wired=1`.
 
 ### 2.2 Ring, torus and hypercube wirings
 
@@ -162,7 +162,7 @@ Each of the $\lfloor G/2 \rfloor$ steps moves one shard of $M/G$ bytes over each
 
 $$t_{\mathrm{RS}} = t_{\mathrm{AG}} = \left\lfloor \frac{G}{2} \right\rfloor \alpha_{\mathrm{link}} + \frac{G-1}{G} \cdot \frac{M}{B} \qquad\qquad t_{\mathrm{AR}} = 2 \left\lfloor \frac{G}{2} \right\rfloor \alpha_{\mathrm{link}} + \frac{2(G-1)}{G} \cdot \frac{M}{B}$$
 
-This is the one-way ring's BW term at the whole budget with half its latency steps. $\lfloor G/2 \rfloor$ is the diameter of the ring, so neither term of the reduce-scatter or the all-gather can be lowered on this wiring. The all-reduce can trade one for the other: if every rank forwards running sums of the whole vector both ways, it finishes in $\lfloor G/2 \rfloor$ steps with a BW term near $G \cdot M/B$, which is faster only for very small payloads (below about 0.8 MB at the parameters of §2.6). Here $B = 2 \lfloor p/2 \rfloor b$, which is $p\\,b$ for even $p$. In code: `two_way_ring_reduce_scatter`, `two_way_ring_all_gather` and `two_way_ring_all_reduce`, each taking the whole budget $B$.
+This is the one-way ring's BW term at the whole budget with about half its latency steps ($\lfloor G/2 \rfloor$ against $G - 1$ per pass). $\lfloor G/2 \rfloor$ is the diameter of the ring, so neither term of the reduce-scatter or the all-gather can be lowered on this wiring. The all-reduce can trade one for the other: if every rank forwards running sums of the whole vector both ways, it finishes in $\lfloor G/2 \rfloor$ steps with a BW term near $G \cdot M/B$, which is faster only for very small payloads (below about 0.8 MB at the parameters of §2.6). Here $B = 2 \lfloor p/2 \rfloor b$, which is $p\\,b$ for even $p$. In code: `two_way_ring_reduce_scatter`, `two_way_ring_all_gather` and `two_way_ring_all_reduce`, each taking the whole budget $B$.
 
 A pipelined ring broadcast has two forms: the whole payload each way and half-way round, $\lfloor G/2 \rfloor\\,\alpha_{\mathrm{link}} + 2M/B$, or half the payload each way and all the way round, $(G-1)\\,\alpha_{\mathrm{link}} + M/B$. With $p = 1$ a rank has one partner and no ring exists for $G > 2$.
 
@@ -265,14 +265,14 @@ $G = 64$, $p = 8$ ports of $b = 100\\,\mathrm{GB/s}$ ($B = 800\\,\mathrm{GB/s}$)
 | AR | Torus $8 \times 8$, 2 circuits per link | `torus_all_reduce` at $2b$ | 213.5 μs | 9.90 ms |
 | AR | Hypercube, 6 partners | `rabenseifner_all_reduce` at $b$ | 339.0 μs | 19.71 ms |
 | AR | Torus $4 \times 4 \times 4$ | `torus_all_reduce` at $b$ | 351.0 μs | 19.72 ms |
-| AR | Mesh (needs 63 ports) | `direct_exchange_all_reduce` at $b$ | 9.0 μs | 316.5 μs |
+| AR | Mesh (63 circuits per rank) | `direct_exchange_all_reduce` at $b$ | 9.0 μs | 316.5 μs |
 | A2A | Ring relay, both directions | `ring_relay_a2a` at $4b$ | 384.0 μs | 20.06 ms |
 | A2A | Torus $4 \times 4 \times 4$ | `torus_a2a` at $b$ | 92.0 μs | 5.01 ms |
-| A2A | Mesh (needs 63 ports) | `direct_exchange_a2a` at $b$ | 4.5 μs | 158.2 μs |
+| A2A | Mesh (63 circuits per rank) | `direct_exchange_a2a` at $b$ | 4.5 μs | 158.2 μs |
 
 Of the wirings priced here on eight ports, the two-way ring gives the fastest all-reduce at both payloads: it moves the fewest bytes per unit of budget, while the hypercube and the tori save latency steps and hold fewer circuits per partner. The hypercube and the $4 \times 4 \times 4$ torus also leave two of the eight ports unused, and the torus rows run each dimension one way (§2.2).
 
-The table is not a search over wirings. At a small payload a fixed wiring of smaller diameter beats the ring. Two rings of eight ranks, each driven both ways, as the two dimensions of a product ($6 + 2$ ports), reduced one dimension at a time with the schedules above, cost $16\\,\alpha_{\mathrm{link}} + 0.40\\,M/b$: 96 μs at 16 MB against the flat ring's 167 μs, and 4.04 ms at 1 GB against 2.59 ms, so the product wins below about 62 MB. Other products also beat the ring, for instance two meshes of four and a ring of four ($3 + 3 + 2$ ports) at 124 μs. §4.5 returns to this. The mesh rows are a different machine, with 63 ports per rank and eight times the budget. For all-to-all the order reverses: the torus beats the ring because its chunks cross fewer links.
+The table is not a search over wirings. At a small payload a fixed wiring of smaller diameter beats the ring. Two rings of eight ranks, each driven both ways, as the two dimensions of a product (six ports on the dimension reduced first, two on the other), reduced one dimension at a time with the schedules above, cost $16\\,\alpha_{\mathrm{link}} + 0.40\\,M/b$: 96 μs at 16 MB against the flat ring's 167 μs, and 4.04 ms at 1 GB against 2.59 ms, so the product wins below about 62 MB. Other products also beat the ring, for instance two meshes of four and a ring of four ($3 + 3 + 2$ ports) at 124 μs. §4.5 returns to this. The mesh rows are a different machine, with 63 circuits per rank (64 ports under the even split of §1.3, one of them dark) and about eight times the budget. For all-to-all the order reverses: the torus beats the ring because its chunks cross fewer links.
 
 ---
 
@@ -409,7 +409,7 @@ $$n_{\mathrm{c}} = \left\lceil \frac{G-1}{p} \right\rceil \quad \left( \left\lce
 
 $$t = n_{\mathrm{c}} \left( \alpha_{\mathrm{link}} + \frac{M/G}{b} \right) + (n_{\mathrm{c}} - 1)\\,t_{\mathrm{R}}$$
 
-That is reduce-scatter, all-gather or all-to-all. All-reduce costs twice as much: its all-gather pass replays the rounds in reverse order, so the turn needs no rewiring. The BW term is $n_{\mathrm{c}}\\,p/G \cdot M/B$. When $p$ divides $G - 1$, and $G$ or $p$ is even, no port idles and this is $(G-1)/G \cdot M/B$, the mesh's; otherwise some ports idle and it is larger. Every port is either sending or dark in this schedule, so there is nothing to overlap.
+That is reduce-scatter, all-gather or all-to-all. All-reduce costs twice as much: its all-gather pass replays the rounds in reverse order, so the turn needs no rewiring. The BW term is $n_{\mathrm{c}}\\,p/G \cdot M/B$. When $p$ divides $G - 1$, and $G$ or $p$ is even, no port idles and this is $(G-1)/G \cdot M/B$, the mesh's; otherwise some ports idle and it is larger. The formula puts one circuit on each pair in every round, so it is an upper bound when a round has fewer partners than ports: six ranks on four ports can meet four partners in the first round and put all four circuits on the remaining one in the second. The rounds are synchronized, so no port can be rewired ahead of its partner's and there is nothing to overlap.
 
 The round counts are those of a switch that can join any two ranks. On a two-sided switch (§1.3) the rounds with an odd $p$ cannot always be built; the single-port schedule drawn above needs every rank to reach both sides, for instance with two ports of which one is lit in each round.
 
@@ -453,7 +453,7 @@ Same parameters as §2.6: $G = 64$, $p = 8$, $b = 100\\,\mathrm{GB/s}$, $\alpha_
 | **A2A, $M = 1\\,\mathrm{GB}$** — fixed torus $4 \times 4 \times 4$ | 0 | 5.01 ms | 5.01 ms | 5.01 ms | 5.01 ms |
 | Rotating exchange | 7 | 1.27 ms | 1.27 ms | 1.34 ms | 71.27 ms |
 
-The break-even dark times are 10.4 μs for stacked Rabenseifner against the two-way ring (at any payload), 6.8 μs for the rotating all-reduce at 16 MB (4.1 μs at 1 GB), and for the rotating all-to-all against the torus 8.0 μs at 16 MB and 535 μs at 1 GB. Against the product of two rings in §2.6 the first figure falls to 3.3 μs at 16 MB. With a 10 ms switch every rewired row loses; with a 1 μs switch every rewired row wins. The count in brackets is that of the waiting form; the overlapped schedule rewires one port group at a time. The overlapped row shows §4.3: at 1 μs the rewiring is hidden completely, at 10 ms almost none of it is.
+The break-even dark times are 10.4 μs for stacked Rabenseifner against the two-way ring (at any payload), 6.8 μs for the rotating all-reduce at 16 MB (4.1 μs at 1 GB), and for the rotating all-to-all against the torus 8.0 μs at 16 MB and 535 μs at 1 GB. Against the product of two rings in §2.6 the first figure falls to 3.3 μs at 16 MB. With a 10 ms switch every rewired row loses; with a 1 μs switch every rewired row wins. The count in brackets is that of the waiting form; the overlapped schedule rewires one port group at a time. Its cost is not linear in $t_{\mathrm{R}}$, so the formula of §4.5 does not give its break-even: evaluated directly, the overlapped row crosses the two-way ring at 21.3 μs, where the waiting form with the same $k$ crosses at 16.2 μs. The overlapped row shows §4.3: at 1 μs the rewiring is hidden completely, at 10 ms almost none of it is.
 
 ![Cost of fixed and rewired schedules against the reconfiguration time](assets/charts/ocs_cost_vs_reconfiguration_time.svg)
 
@@ -469,7 +469,7 @@ Every schedule in this chapter has one cost,
 
 $$t = t_{\mathrm{wiring}} + n_{\mathrm{R}}\\,t_{\mathrm{R}}$$
 
-where $t_{\mathrm{wiring}}$ is the cost of the steps on the circuits in place and $n_{\mathrm{R}}$ counts the rewirings on the critical path. Fixed wiring is the case $n_{\mathrm{R}} = 0$, so each rewiring calculator returns the fixed-wiring result when nothing has to be rewired, whatever $t_{\mathrm{R}}$ it is given:
+where $t_{\mathrm{wiring}}$ is the cost of the steps on the circuits in place and $n_{\mathrm{R}}$ counts the rewirings on the critical path. Fixed wiring is the case $n_{\mathrm{R}} = 0$, so each rewiring calculator returns the fixed-wiring result when nothing has to be rewired, whatever $t_{\mathrm{R}}$ it is given (with the first wiring in place, which is the default; `preconfigured=False` charges one $t_{\mathrm{R}}$ for it):
 
 | Rewiring calculator | When | It returns |
 |---|---|---|
@@ -508,7 +508,7 @@ The job-scale payback of §3.2 is one division of $t_{\mathrm{R}}$ by the differ
 7. **Group sizes that are not a power of two.** The hypercube wiring and the counts of §4.2 keep $\lceil \log_2 G \rceil$ steps for such a group, as the closed forms of `01_collective_algorithms.md` Appendix B do, and the overlapped schedule is not defined for it. The wiring of a group whose size does not fit the cube edge of a torus of cubes is not modelled either.
 8. **Failures, spare ports and twisted wraparound links**, beyond what `02_topology_mapping.md` §3.4 says about the twisted torus.
 9. **Which pairs a layout can join.** The formulas assume that any two ranks of the group can be joined, with an even $p$ split over the two sides of a two-sided switch (§1.3). Odd port counts, ranks on different switches and the cabling of a real machine restrict the wirings further.
-10. **The fastest schedule for each wiring.** The costs are those of the schedules named, which are not always the best possible. The torus rows run each dimension one way (§2.2); the hypercube and $4 \times 4 \times 4$ rows of §2.6 leave spare ports dark where they could double some partners; `bruck_a2a` uses each two-way circuit in one direction per step; and on a mesh a one-step exchange of whole vectors beats the two-step forms at small payloads (§2.3), as a full-vector schedule does on the two-way ring (§2.2).
+10. **The fastest schedule for each wiring.** The costs are those of the schedules named, which are not always the best possible. The torus rows run each dimension one way (§2.2); the hypercube and $4 \times 4 \times 4$ rows of §2.6 leave spare ports dark where they could double some partners; `bruck_a2a` uses each two-way circuit in one direction per step; the rotating exchange keeps one circuit per pair in a round that has ports to spare (§4.4); and on a mesh a one-step exchange of whole vectors beats the two-step forms at small payloads (§2.3), as a full-vector schedule does on the two-way ring (§2.2).
 
 ---
 
