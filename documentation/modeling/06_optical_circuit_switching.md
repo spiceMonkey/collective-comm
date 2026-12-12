@@ -272,7 +272,7 @@ $G = 64$, $p = 8$ ports of $b = 100\\,\mathrm{GB/s}$ ($B = 800\\,\mathrm{GB/s}$)
 
 Of the wirings priced here on eight ports, the two-way ring gives the fastest all-reduce at both payloads: it moves the fewest bytes per unit of budget, while the hypercube and the tori save latency steps and hold fewer circuits per partner. The hypercube and the $4 \times 4 \times 4$ torus also leave two of the eight ports unused, and the torus rows run each dimension one way (§2.2).
 
-The table is not a search over wirings. At a small payload a fixed wiring of smaller diameter beats the ring. Two meshes of four ranks and a ring of four, as the three dimensions of a product ($3 + 3 + 2$ ports), reduced one dimension at a time with the schedules above, cost $8\\,\alpha_{\mathrm{link}} + 0.67\\,M/b$: 124 μs at 16 MB against the ring's 167 μs, and 6.7 ms at 1 GB against 2.59 ms. §4.5 returns to this. The mesh rows are a different machine, with 63 ports per rank and eight times the budget. For all-to-all the order reverses: the torus beats the ring because its chunks cross fewer links.
+The table is not a search over wirings. At a small payload a fixed wiring of smaller diameter beats the ring. Two rings of eight ranks, each driven both ways, as the two dimensions of a product ($6 + 2$ ports), reduced one dimension at a time with the schedules above, cost $16\\,\alpha_{\mathrm{link}} + 0.40\\,M/b$: 96 μs at 16 MB against the flat ring's 167 μs, and 4.04 ms at 1 GB against 2.59 ms, so the product wins below about 62 MB. Other products also beat the ring, for instance two meshes of four and a ring of four ($3 + 3 + 2$ ports) at 124 μs. §4.5 returns to this. The mesh rows are a different machine, with 63 ports per rank and eight times the budget. For all-to-all the order reverses: the torus beats the ring because its chunks cross fewer links.
 
 ---
 
@@ -453,7 +453,7 @@ Same parameters as §2.6: $G = 64$, $p = 8$, $b = 100\\,\mathrm{GB/s}$, $\alpha_
 | **A2A, $M = 1\\,\mathrm{GB}$** — fixed torus $4 \times 4 \times 4$ | 0 | 5.01 ms | 5.01 ms | 5.01 ms | 5.01 ms |
 | Rotating exchange | 7 | 1.27 ms | 1.27 ms | 1.34 ms | 71.27 ms |
 
-The break-even dark times are 10.4 μs for stacked Rabenseifner against the two-way ring (at any payload), 6.8 μs for the rotating all-reduce at 16 MB (4.1 μs at 1 GB), and for the rotating all-to-all against the torus 8.0 μs at 16 MB and 535 μs at 1 GB. Against the smaller-diameter fixed wiring of §2.6 the first figure falls to 6.0 μs at 16 MB. With a 10 ms switch every rewired row loses; with a 1 μs switch every rewired row wins. The count in brackets is that of the waiting form; the overlapped schedule rewires one port group at a time. The overlapped row shows §4.3: at 1 μs the rewiring is hidden completely, at 10 ms almost none of it is.
+The break-even dark times are 10.4 μs for stacked Rabenseifner against the two-way ring (at any payload), 6.8 μs for the rotating all-reduce at 16 MB (4.1 μs at 1 GB), and for the rotating all-to-all against the torus 8.0 μs at 16 MB and 535 μs at 1 GB. Against the product of two rings in §2.6 the first figure falls to 3.3 μs at 16 MB. With a 10 ms switch every rewired row loses; with a 1 μs switch every rewired row wins. The count in brackets is that of the waiting form; the overlapped schedule rewires one port group at a time. The overlapped row shows §4.3: at 1 μs the rewiring is hidden completely, at 10 ms almost none of it is.
 
 ![Cost of fixed and rewired schedules against the reconfiguration time](assets/charts/ocs_cost_vs_reconfiguration_time.svg)
 
