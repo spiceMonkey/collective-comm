@@ -8,6 +8,7 @@ Source of truth for every formula here is the modeling series under
 - ``03_hierarchical_topologies.md`` — multi-tier Clos / fat-tree composition.
 - ``04_in_network_collectives.md`` — switch-ALU / multicast / scatter-gather INC.
 - ``05_contention_and_congestion.md`` — η contention coefficients.
+- ``06_optical_circuit_switching.md`` — circuits as links, direct exchange, rewiring.
 
 Conventions
 -----------
@@ -967,6 +968,630 @@ def hierarchical_reduce_scatter_ring_ring(
     inner = ring_reduce_scatter(M, n_inner, alpha_inner, bw_inner)
     outer = ring_reduce_scatter(M * L / N, L, alpha_outer, bw_outer)
     return hierarchical_reduce_scatter(inner, outer)
+
+
+# ---------------------------------------------------------------------------
+# Optical circuit switching (06_optical_circuit_switching.md)
+# ---------------------------------------------------------------------------
+# A held circuit is a direct duplex link between two transceivers. A rank (or
+# a block of ranks behind a packet switch) has ``ports`` transceivers of
+# ``bw_Bps`` each, so its budget is split over the partners it is wired to.
+# Changing the pairing darkens the ports involved for ``t_reconf_s``.
+
+
+def _positive_int(x, what: str) -> int:
+    if not _whole(x) or x < 1:
+        raise ValueError(f"{what} must be a positive integer, got {x!r}")
+    return int(x)
+
+
+def _check_reconf(t_reconf_s: float) -> None:
+    if not _all(t_reconf_s >= 0):
+        raise ValueError(f"reconfiguration time must be non-negative, got {t_reconf_s!r}")
+
+
+def circuit_bw(
+    ports: int,
+    port_bw_Bps: float,
+    wired: int,
+    used: int = 1,
+    sharers: int = 1,
+    cap_Bps: float | None = None,
+) -> float:
+    """Bandwidth one participant gets on a circuit fabric —
+    ``06_optical_circuit_switching.md`` §2.1, §2.5.
+
+        BW = min( cap,  used · ⌊ports / wired⌋ · b / sharers )
+
+    ``ports`` transceivers of ``port_bw_Bps`` (= b) each are spread evenly
+    over ``wired`` partners, ``⌊ports / wired⌋`` circuits per partner (ports
+    left over stay dark). A schedule that drives ``used`` of those partners at
+    the same moment gets ``used`` times one partner's rate. ``sharers`` is the
+    number of participants that use the same circuits at that moment (1 for a
+    rank that owns its ports; the ranks per block when the ports are a
+    block's uplinks), and ``cap_Bps`` an optional per-participant limit such
+    as its own NIC rate (a scalar).
+
+    Examples: a one-way ring on a rank's own ports is ``wired=2, used=1``
+    (half the budget, because circuits are duplex and the predecessor's ports
+    only receive); a two-way ring is ``wired=used=2``; a direct exchange with
+    all ``G − 1`` peers at once is ``wired=used=G−1``.
+    """
+    ports = _positive_int(ports, "ports")
+    wired = _positive_int(wired, "wired")
+    used = _positive_int(used, "used")
+    sharers = _positive_int(sharers, "sharers")
+    if used > wired:
+        raise ValueError(f"used={used} partners cannot exceed wired={wired}")
+    if wired > ports:
+        raise ValueError(f"wired={wired} partners need at least that many ports, got {ports}")
+    if not _all(port_bw_Bps > 0):
+        raise ValueError(f"bandwidth must be positive, got {port_bw_Bps!r}")
+    bw = used * (ports // wired) * port_bw_Bps / sharers
+    if cap_Bps is not None:
+        if not _all(cap_Bps > 0):
+            raise ValueError(f"bandwidth cap must be positive, got {cap_Bps!r}")
+        bw = min(bw, cap_Bps)
+    return bw
+
+
+def two_way_ring_reduce_scatter(
+    M: float, G: int, alpha_s: float, bw_Bps: float
+) -> float:
+    """Reduce-scatter on a ring driven in both directions —
+    ``06_optical_circuit_switching.md`` §2.2.
+
+        t = ⌊G/2⌋·α_link + (G−1)/G · M / B
+
+    The partial sum of shard ``j`` is built along the two arcs that end at
+    rank ``j``, so a shard travels at most half-way round: ``⌊G/2⌋`` steps,
+    each moving one ``M/G`` shard per direction at ``B/2`` (for even ``G`` the
+    rank opposite ``j`` sends half of its shard each way, so the first step
+    moves half a shard). ``bw_Bps`` is the rank's **whole budget** ``B``, half
+    of it wired to each ring neighbour (``2·⌊p/2⌋·b`` for ``p`` ports of rate
+    ``b``, not ``p·b`` when ``p`` is odd; for ``G = 2`` the two neighbours are
+    one rank and the pair holds all ``p`` ports); compare
+    ``ring_reduce_scatter``, which sends one way and so gets ``B/2`` on the
+    same wiring.
+    """
+    if _noop(G):
+        return 0.0
+    _check_inputs(M, alpha_s, bw_Bps)
+    return (int(G) // 2) * alpha_s + (G - 1) / G * M / bw_Bps
+
+
+def two_way_ring_all_gather(
+    M: float, G: int, alpha_s: float, bw_Bps: float
+) -> float:
+    """All-gather on a ring driven in both directions —
+    ``06_optical_circuit_switching.md`` §2.2.
+
+        t = ⌊G/2⌋·α_link + (G−1)/G · M / B
+
+    Mirror image of ``two_way_ring_reduce_scatter``: every shard spreads both
+    ways from its owner. ``bw_Bps`` is the rank's whole budget ``B``.
+    """
+    if _noop(G):
+        return 0.0
+    _check_inputs(M, alpha_s, bw_Bps)
+    return (int(G) // 2) * alpha_s + (G - 1) / G * M / bw_Bps
+
+
+def two_way_ring_all_reduce(
+    M: float, G: int, alpha_s: float, bw_Bps: float
+) -> float:
+    """All-reduce as two-way ring reduce-scatter + two-way ring all-gather —
+    ``06_optical_circuit_switching.md`` §2.2.
+
+        t = 2·⌊G/2⌋·α_link + 2(G−1)/G · M / B
+
+    ``ring_all_reduce``'s BW term at the whole budget, with half its latency
+    steps. ``bw_Bps`` is the rank's whole budget ``B``.
+    """
+    if _noop(G):
+        return 0.0
+    _check_inputs(M, alpha_s, bw_Bps)
+    return 2 * (int(G) // 2) * alpha_s + 2 * (G - 1) / G * M / bw_Bps
+
+
+def direct_exchange_reduce_scatter(
+    M: float, G: int, alpha_s: float, bw_Bps: float
+) -> float:
+    """Reduce-scatter in one step on a wired mesh —
+    ``06_optical_circuit_switching.md`` §2.3.
+
+        t = α_link + (M/G) / BW_pair
+
+    Every rank holds circuits to all ``G − 1`` peers and sends shard ``j`` to
+    rank ``j`` on all of them at once. ``bw_Bps`` is the bandwidth of **one
+    pair** (its circuits × the rate of one circuit), not the rank's budget;
+    with the budget ``B`` spread evenly, ``BW_pair = B/(G−1)`` and the BW term
+    is ``(G−1)/G · M/B``. One α is charged because each circuit has its own
+    transceiver (a multi-port fabric).
+    """
+    if _noop(G):
+        return 0.0
+    _check_inputs(M, alpha_s, bw_Bps)
+    return alpha_s + (M / G) / bw_Bps
+
+
+def direct_exchange_all_gather(
+    M: float, G: int, alpha_s: float, bw_Bps: float
+) -> float:
+    """All-gather in one step on a wired mesh —
+    ``06_optical_circuit_switching.md`` §2.3.
+
+        t = α_link + (M/G) / BW_pair
+
+    Every rank sends its own shard (``M/G``) to all ``G − 1`` peers at once.
+    ``bw_Bps`` is the bandwidth of one pair.
+    """
+    if _noop(G):
+        return 0.0
+    _check_inputs(M, alpha_s, bw_Bps)
+    return alpha_s + (M / G) / bw_Bps
+
+
+def direct_exchange_all_reduce(
+    M: float, G: int, alpha_s: float, bw_Bps: float
+) -> float:
+    """All-reduce as direct reduce-scatter + direct all-gather —
+    ``06_optical_circuit_switching.md`` §2.3.
+
+        t = 2·α_link + 2·(M/G) / BW_pair
+
+    With the budget ``B`` spread evenly over ``G − 1`` peers this is
+    ``2·α_link + 2(G−1)/G · M/B``: ring all-reduce's BW term at the full
+    budget, in two steps. ``bw_Bps`` is the bandwidth of one pair.
+    """
+    if _noop(G):
+        return 0.0
+    _check_inputs(M, alpha_s, bw_Bps)
+    return 2 * alpha_s + 2 * (M / G) / bw_Bps
+
+
+def direct_exchange_a2a(M: float, G: int, alpha_s: float, bw_Bps: float) -> float:
+    """All-to-all in one step on a wired mesh —
+    ``06_optical_circuit_switching.md`` §2.3.
+
+        t = α_link + (M/G) / BW_pair
+
+    Every rank sends chunk ``j`` (``M/G``) to rank ``j`` on its own circuits,
+    all at once. ``bw_Bps`` is the bandwidth of one pair.
+    """
+    if _noop(G):
+        return 0.0
+    _check_inputs(M, alpha_s, bw_Bps)
+    return alpha_s + (M / G) / bw_Bps
+
+
+def direct_exchange_broadcast(
+    M: float, G: int, alpha_s: float, bw_Bps: float, pipelined: bool = False
+) -> float:
+    """Broadcast in two steps on a wired mesh (scatter, then exchange) —
+    ``06_optical_circuit_switching.md`` §2.3.
+
+        t = 2·α_link + 2·(M/G) / BW_pair              (G ≥ 3)
+        t = 2·α_link +    (M/(G−1)) / BW_pair          (pipelined, P → P*)
+
+    The root cuts ``M`` into ``G`` pieces, keeps piece 0 and sends piece ``j``
+    to peer ``j``; in the second step each peer sends its piece to the other
+    ``G − 2`` and the root sends piece 0 to all of them. With the budget ``B``
+    spread evenly the BW term is ``2(G−1)/G · M/B``. The ``pipelined`` form
+    cuts ``M`` into ``G − 1`` pieces, one per peer, and each peer forwards its
+    piece while it is still arriving: the two steps overlap and the term is
+    ``M/B``, the rate at which the root can emit. For ``G = 2`` there is one
+    step: ``α_link + M / BW_pair``. ``bw_Bps`` is the bandwidth of one pair.
+    """
+    if _noop(G):
+        return 0.0
+    _check_inputs(M, alpha_s, bw_Bps)
+    if G == 2:
+        return alpha_s + M / bw_Bps
+    if pipelined:
+        return 2 * alpha_s + (M / (G - 1)) / bw_Bps
+    return 2 * alpha_s + 2 * (M / G) / bw_Bps
+
+
+def direct_exchange_reduce(
+    M: float, G: int, alpha_s: float, bw_Bps: float, pipelined: bool = False
+) -> float:
+    """Reduce in two steps on a wired mesh (exchange, then gather) —
+    ``06_optical_circuit_switching.md`` §2.3.
+
+        t = 2·α_link + 2·(M/G) / BW_pair              (G ≥ 3)
+        t = 2·α_link +    (M/(G−1)) / BW_pair          (pipelined, P → P*)
+
+    Time-reverse of ``direct_exchange_broadcast``: every rank sends piece
+    ``j`` of its vector to rank ``j`` (the root takes piece 0); each other
+    rank reduces what it received and sends the result to the root. For
+    ``G = 2``: ``α_link + M / BW_pair``.
+    """
+    if _noop(G):
+        return 0.0
+    _check_inputs(M, alpha_s, bw_Bps)
+    if G == 2:
+        return alpha_s + M / bw_Bps
+    if pipelined:
+        return 2 * alpha_s + (M / (G - 1)) / bw_Bps
+    return 2 * alpha_s + 2 * (M / G) / bw_Bps
+
+
+def attach_time(
+    S: float,
+    alpha_s: float,
+    bw_Bps: float,
+    t_reconf_s: float,
+    read_fraction: float = 1.0,
+) -> float:
+    """Reach ``S`` bytes held elsewhere by moving a circuit to them —
+    ``06_optical_circuit_switching.md`` §3.3.
+
+        t = t_R + α_link + f · S / BW_circuit
+
+    ``t_reconf_s`` (= t_R) is the dark time of the rewired ports, ``bw_Bps``
+    the bandwidth of the new circuits, and ``read_fraction`` (= f, in [0, 1])
+    the share of the block that then has to cross them: 1 when it is read in
+    full, 0 when it is used where it lies. Compare with moving the bytes over
+    the links that already exist (``p2p_hop``, or the relay form of §3.3).
+    With ``t_reconf_s = 0`` and ``read_fraction = 1`` (a circuit already in
+    place, the block read in full) this is ``p2p_hop`` over the circuit.
+    """
+    _check_inputs(S, alpha_s, bw_Bps)
+    _check_reconf(t_reconf_s)
+    if not _all(read_fraction >= 0) or not _all(read_fraction <= 1):
+        raise ValueError(f"read_fraction must be in [0, 1], got {read_fraction!r}")
+    return t_reconf_s + alpha_s + read_fraction * S / bw_Bps
+
+
+def attach_win_range_bytes(
+    t_reconf_s: float,
+    alpha_s: float,
+    path_bw_Bps: float,
+    circuit_bw_Bps: float,
+    hops: int = 1,
+    read_fraction: float = 1.0,
+) -> tuple[float, float]:
+    """Block sizes for which moving the circuit beats moving the bytes —
+    ``06_optical_circuit_switching.md`` §3.3.
+
+        move:    t = h·α_link + S / BW_path
+        attach:  t = t_R + α_link + f·S / BW_circuit
+        attach is faster when   S · ( 1/BW_path − f/BW_circuit )  >  t_R − (h−1)·α_link
+
+    Returns ``(low, high)``: attaching is strictly faster for ``low < S <
+    high`` (and for an empty block too when ``t_R < (h−1)·α_link``), and
+    ``(inf, inf)`` when it never is. With ``g = 1/BW_path −
+    f/BW_circuit`` (seconds saved per byte) and ``d = t_R − (h−1)·α_link``
+    (the head start the move has):
+
+        g > 0            (max(0, d/g), inf)    large blocks favour attaching
+        g = 0,  d < 0    (0, inf)              equal rates, the saved hops decide
+        g < 0,  d < 0    (0, d/g)              a slower circuit wins on small blocks only
+        otherwise        (inf, inf)            never
+
+    ``g`` counts as zero when the two per-byte times agree to one part in
+    10¹², so that ``f·BW_path = BW_circuit`` is the equal-rate case whatever
+    the rounding of the division. Scalar arguments only.
+    """
+    _check_inputs(0.0, alpha_s, path_bw_Bps)
+    _check_inputs(0.0, alpha_s, circuit_bw_Bps)
+    _check_reconf(t_reconf_s)
+    hops = _positive_int(hops, "hops")
+    if not 0 <= read_fraction <= 1:
+        raise ValueError(f"read_fraction must be in [0, 1], got {read_fraction!r}")
+    per_byte_path, per_byte_circuit = 1.0 / path_bw_Bps, read_fraction / circuit_bw_Bps
+    gain_per_byte = per_byte_path - per_byte_circuit
+    if abs(gain_per_byte) <= 1e-12 * max(per_byte_path, per_byte_circuit):
+        gain_per_byte = 0.0          # equal up to rounding: f·BW_path = BW_circuit
+    head_start = t_reconf_s - (hops - 1) * alpha_s
+    if gain_per_byte > 0:
+        return max(0.0, head_start / gain_per_byte), math.inf
+    if head_start < 0:
+        return 0.0, (math.inf if gain_per_byte == 0 else head_start / gain_per_byte)
+    return math.inf, math.inf
+
+
+def attach_break_even_bytes(
+    t_reconf_s: float,
+    alpha_s: float,
+    path_bw_Bps: float,
+    circuit_bw_Bps: float,
+    hops: int = 1,
+    read_fraction: float = 1.0,
+) -> float:
+    """Smallest block for which moving the circuit beats moving the bytes —
+    ``06_optical_circuit_switching.md`` §3.3.
+
+        S* = ( t_R − (h−1)·α_link ) / ( 1/BW_path − f/BW_circuit )
+
+    The lower end of ``attach_win_range_bytes``: ``S*`` in the usual case,
+    ``0.0`` when attaching is already faster for an empty block, and
+    ``math.inf`` when it never is. Attaching then wins for every larger
+    block, except in the corner where the circuit is slower per byte and only
+    the saved hops favour it; there the range also has an upper end, which
+    ``attach_win_range_bytes`` returns. Scalar arguments only.
+    """
+    return attach_win_range_bytes(
+        t_reconf_s, alpha_s, path_bw_Bps, circuit_bw_Bps, hops, read_fraction
+    )[0]
+
+
+_REWIRED = {
+    "recursive_doubling_all_gather": recursive_doubling_all_gather,
+    "recursive_halving_reduce_scatter": recursive_halving_reduce_scatter,
+    "rabenseifner_all_reduce": rabenseifner_all_reduce,
+    "bruck_a2a": bruck_a2a,
+}
+
+
+def _known_algorithm(algorithm: str) -> None:
+    if algorithm not in _REWIRED:
+        raise ValueError(f"unknown algorithm {algorithm!r}; choose from {sorted(_REWIRED)}")
+
+
+def _log_steps(G: int) -> int:
+    return math.ceil(math.log2(G))
+
+
+def _step_partners(algorithm: str, G: int) -> list[frozenset]:
+    """Partners a rank needs wired at each step, as labels that are the same
+    for every rank (a hypercube dimension, or a shift modulo ``G`` for Bruck).
+    Which dimension a label names does not matter to the counts, only the
+    order in which the labels recur."""
+    _known_algorithm(algorithm)
+    s = _log_steps(G)
+    up = [frozenset([d]) for d in range(s)]
+    if algorithm == "recursive_doubling_all_gather":
+        return up
+    if algorithm == "recursive_halving_reduce_scatter":
+        return up[::-1]
+    if algorithm == "rabenseifner_all_reduce":
+        return up[::-1] + up
+    # Bruck: send to i + 2^d, receive from i − 2^d. Partners are named by their shift
+    # modulo G, so the two coincide when 2·2^d = G, and partners of different steps
+    # coincide when 2^d + 2^e = G (possible only when G is not a power of two).
+    return [frozenset([2 ** d % G, -(2 ** d) % G]) for d in range(s)]
+
+
+def _step_payloads(algorithm: str, M: float, G: int) -> list[float]:
+    """Bytes a rank sends at each step (power-of-two ``G``)."""
+    s = _log_steps(G)
+    up = [M * 2 ** d / G for d in range(s)]               # M/G, 2M/G, …, M/2
+    if algorithm == "recursive_doubling_all_gather":
+        return up
+    if algorithm == "recursive_halving_reduce_scatter":
+        return up[::-1]
+    if algorithm == "rabenseifner_all_reduce":
+        return up[::-1] + up
+    return [M / 2.0] * s
+
+
+def _slots(ports: int, circuits_per_partner: int) -> int:
+    ports = _positive_int(ports, "ports")
+    k = _positive_int(circuits_per_partner, "circuits_per_partner")
+    if k > ports:
+        raise ValueError(f"circuits_per_partner={k} exceeds ports={ports}")
+    return ports // k
+
+
+def reconfigurations_needed(
+    algorithm: str,
+    G: int,
+    ports: int,
+    circuits_per_partner: int = 1,
+    preconfigured: bool = True,
+) -> int:
+    """Fewest rewirings a logarithmic-step algorithm needs on ``ports`` ports
+    — ``06_optical_circuit_switching.md`` §4.2.
+
+    A configuration holds ``w = ⌊ports / k⌋`` partners with ``k =
+    circuits_per_partner`` circuits each; a step can run when its partners are
+    wired. The count is the number of configurations that cover the steps in
+    order, less one when the first is set before the collective starts
+    (``preconfigured``):
+
+        recursive doubling / halving:   ⌈s / w⌉ − 1          s = ⌈log₂ G⌉
+        Rabenseifner:                   2·(⌈s / w⌉ − 1)      (the two passes share a configuration at the turn)
+        Bruck:                          two partners per step (send to i+2^d, receive from i−2^d)
+
+    ``algorithm`` is the name of the function in this module. Raises
+    ``ValueError`` when one step's partners do not fit in the ports. For Bruck
+    in a group that is not a power of two, partners that are the same rank
+    (``i + 2^d`` and ``i − 2^e`` when ``2^d + 2^e = G``) are counted once.
+    """
+    _known_algorithm(algorithm)
+    if _noop(G):
+        return 0
+    w = _slots(ports, circuits_per_partner)
+    steps = _step_partners(algorithm, int(G))
+    configs, wired = 0, frozenset()
+    for i, need in enumerate(steps):
+        if len(need) > w:
+            raise ValueError(
+                f"{algorithm} needs {len(need)} partners in one step; "
+                f"ports={ports} with {circuits_per_partner} circuits each hold {w}"
+            )
+        if need <= wired:
+            continue
+        configs += 1                                       # rewire: cover the longest run of steps from here
+        wired = frozenset()
+        for later in steps[i:]:
+            if len(wired | later) > w:
+                break
+            wired = wired | later
+    return configs - 1 if preconfigured else configs
+
+
+def rewired_cost(
+    algorithm: str,
+    M: float,
+    G: int,
+    alpha_s: float,
+    bw_Bps: float,
+    ports: int,
+    t_reconf_s: float,
+    circuits_per_partner: int = 1,
+    preconfigured: bool = True,
+    overlap: bool = False,
+) -> float:
+    """A logarithmic-step algorithm on circuits that are rewired between its
+    steps — ``06_optical_circuit_switching.md`` §4.1, §4.3.
+
+        t = t_alg(α_link, BW = k·b) + n_R · t_R                    (overlap=False)
+
+    ``bw_Bps`` (= b) is the rate of **one circuit**; every step runs on ``k =
+    circuits_per_partner`` circuits, so the existing closed form applies at
+    ``k·b``, and ``n_R`` is ``reconfigurations_needed``. This form waits for
+    each rewiring and is an upper bound.
+
+    Fixed wiring is the case ``n_R = 0``: when ``⌊ports/k⌋`` holds every
+    partner the algorithm uses, nothing is rewired and the result is the
+    hypercube wiring of §2.2 (the same closed form at ``k·b``) whatever
+    ``t_reconf_s`` is — §4.7.
+
+    ``overlap=True`` instead rewires each group of ``k`` ports as soon as its
+    partner is no longer needed, while the other ports keep working: a step
+    starts when the previous one has finished **and** its partners' circuits
+    are up, ``t_R`` after their ports were released. It needs the per-step
+    payloads, which are exact for power-of-two ``G`` only (``ValueError``
+    otherwise), and scalar arguments.
+    """
+    _known_algorithm(algorithm)
+    if _noop(G):
+        return 0.0
+    _check_inputs(M, alpha_s, bw_Bps)
+    _check_reconf(t_reconf_s)
+    G = int(G)
+    w = _slots(ports, circuits_per_partner)
+    k = int(circuits_per_partner)
+    n_R = reconfigurations_needed(algorithm, G, ports, k, preconfigured)
+    if not overlap:
+        base = _REWIRED[algorithm](M, G, alpha_s, k * bw_Bps)
+        return base + n_R * t_reconf_s if n_R else base
+    if G & (G - 1):
+        raise ValueError(f"overlap=True needs a power-of-two group size, got {G}")
+
+    steps = _step_partners(algorithm, G)
+    times = [alpha_s + m / (k * bw_Bps) for m in _step_payloads(algorithm, M, G)]
+
+    def next_use(partner, start: int) -> int:
+        for j in range(start, len(steps)):
+            if partner in steps[j]:
+                return j
+        return len(steps)
+
+    # Slots: partner -> (time its circuits are up, time it was last used).
+    first = []
+    for need in steps:
+        for q in sorted(need, key=repr):
+            if q not in first and len(first) < w:
+                first.append(q)
+    t0 = 0.0 if preconfigured else t_reconf_s
+    ready = {q: t0 for q in first}
+    freed = {q: t0 for q in first}
+    now = 0.0
+    for i, need in enumerate(steps):
+        for q in sorted(need, key=repr):
+            if q in ready:
+                continue
+            # Evict the wired partner needed furthest in the future (never one this step
+            # needs); among those, the one whose ports have been idle longest.
+            victim = max((v for v in ready if v not in need),
+                         key=lambda v: (next_use(v, i), -freed[v], repr(v)))
+            start = freed.pop(victim)
+            ready.pop(victim)
+            ready[q] = start + t_reconf_s
+            freed[q] = ready[q]
+        begin = max([now] + [ready[q] for q in need])
+        now = begin + times[i]
+        for q in need:
+            freed[q] = now
+    return now
+
+
+def exchange_rounds(G: int, ports: int) -> int:
+    """Configurations a rank with ``ports`` ports needs to hold a circuit to
+    every one of its ``G − 1`` peers once — ``06_optical_circuit_switching.md``
+    §4.4.
+
+        ⌈(G−1) / ports⌉      even G or even ports (round-robin matchings, or rings in both directions)
+        ⌈ G    / ports⌉      odd G and odd ports (one rank sits out of every matching)
+
+    1 when ``ports ≥ G − 1`` (the wired mesh of §2.3).
+    """
+    if _noop(G):
+        return 0
+    ports = _positive_int(ports, "ports")
+    G = int(G)
+    if ports >= G - 1:
+        return 1
+    return -(-(G - 1) // ports) if (G % 2 == 0 or ports % 2 == 0) else -(-G // ports)
+
+
+def rotating_exchange(
+    M: float,
+    G: int,
+    alpha_s: float,
+    bw_Bps: float,
+    ports: int,
+    t_reconf_s: float,
+    passes: int = 1,
+    preconfigured: bool = True,
+) -> float:
+    """Direct exchange with fewer ports than peers: rewire between rounds —
+    ``06_optical_circuit_switching.md`` §4.4.
+
+        t = passes · [ n_c·( α_link + (M/G) / BW_pair ) + (n_c − 1)·t_R ]
+
+    Each round a rank holds circuits to ``ports`` peers and exchanges one
+    ``M/G`` shard with each; the fabric is then rewired to the next set of
+    peers, ``n_c = exchange_rounds(G, ports)`` rounds in all. ``passes=1`` is
+    reduce-scatter, all-gather or all-to-all; ``passes=2`` is all-reduce
+    (the all-gather pass visits the configurations in reverse, so the turn
+    costs no rewiring). ``bw_Bps`` (= b) is the rate of one circuit;
+    ``BW_pair = ⌊ports/(G−1)⌋·b`` once every peer fits (``n_c = 1``, where this
+    equals the ``direct_exchange_*`` functions) and ``b`` otherwise. Every
+    port is either sending or dark, so rewirings cannot be overlapped. The
+    round count is that of a switch able to join any two ranks (see §4.4 for
+    a two-sided switch with an odd port count).
+    """
+    if passes not in (1, 2):
+        raise ValueError(f"passes must be 1 (RS, AG, A2A) or 2 (AR), got {passes!r}")
+    if _noop(G):
+        return 0.0
+    _check_inputs(M, alpha_s, bw_Bps)
+    _check_reconf(t_reconf_s)
+    G = int(G)
+    n_c = exchange_rounds(G, ports)
+    pair_bw = max(1, int(ports) // (G - 1)) * bw_Bps
+    total = passes * n_c * (alpha_s + (M / G) / pair_bw)
+    n_R = passes * (n_c - 1) + (0 if preconfigured else 1)
+    return total + n_R * t_reconf_s if n_R else total
+
+
+def reconfiguration_break_even(
+    t_static_s: float, t_rewired_at_zero_s: float, n_reconf: int
+) -> float:
+    """Largest reconfiguration time at which rewiring still wins —
+    ``06_optical_circuit_switching.md`` §4.5.
+
+        t_R* = ( t_static − t_rewired at t_R = 0 ) / n_R
+
+    Returns ``math.inf`` when no rewiring is needed and the rewired schedule
+    is no slower, and ``0.0`` when the rewired schedule is slower even with
+    instant rewiring. Scalar arguments only.
+    """
+    if not _whole(n_reconf) or n_reconf < 0:
+        raise ValueError(f"n_reconf must be a non-negative integer, got {n_reconf!r}")
+    if not (0 <= t_static_s < math.inf) or not (0 <= t_rewired_at_zero_s < math.inf):
+        raise ValueError("times must be finite and non-negative")
+    gain = t_static_s - t_rewired_at_zero_s
+    if gain < 0:
+        return 0.0
+    if n_reconf == 0:
+        return math.inf
+    return gain / n_reconf
 
 
 # ---------------------------------------------------------------------------

@@ -233,6 +233,11 @@ class Guards(Case):
         rows = run_all(Anchors())
         self.assertTrue(all(r["t_us"] > 0 for r in rows))
         self.assertEqual(len({r["name"] for r in rows}), len(rows))
+        # a group of one: every row still evaluates (rows that take a group size give zero)
+        alone = run_all(Anchors(G=1, dims=(1,), L=1))
+        self.assertEqual(len(alone), len(rows))
+        self.assertTrue(all(0 <= r["t_us"] < float("inf") for r in alone))
+        self.assertTrue(all(r["t_us"] == 0 for r in alone if "direct_exchange" in r["name"] or "ring" in r["name"]))
 
 
 if __name__ == "__main__":

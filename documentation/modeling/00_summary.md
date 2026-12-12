@@ -3,7 +3,7 @@
 **Author:** Yue Lu  
 **Date:** April 2026  
 
-A one-page reference for the symbols, primitives, and canonical α-β cost formulas used throughout `01_collective_algorithms.md` – `05_contention_and_congestion.md`. Each row points to the section that derives it; equations here are stated, not justified.
+A one-page reference for the symbols, primitives, and canonical α-β cost formulas used throughout `01_collective_algorithms.md` – `06_optical_circuit_switching.md`. Each row points to the section that derives it; equations here are stated, not justified.
 
 # Table of Contents
 
@@ -15,6 +15,7 @@ A one-page reference for the symbols, primitives, and canonical α-β cost formu
 6. [Hierarchical composition](#6-hierarchical-composition)
 7. [In-network collectives (INC)](#7-in-network-collectives-inc)
 8. [Realistic cost: η coefficients](#8-realistic-cost-η-coefficients)
+9. [Optical circuit switching](#9-optical-circuit-switching)
 
 ---
 
@@ -120,7 +121,7 @@ Single-tier scale-up fabrics. AR formula entries; AG / RS halve both terms; BC /
 | Star (single switch) | $2(N-1)$ ring / $2 \lceil \log_2 N \rceil$ DBT | $2(N-1)/N$ ring / $2$ DBT | $(N-1)/N \cdot M/\mathrm{BW}$ pairwise | `02_topology_mapping.md` §2 |
 | Torus ($k$-D, $\prod d_i = N$, dim-decomposed ring) | $2 \sum_i (d_i - 1)$ | $2(N-1)/N \to 2$ | $(d_{\max}/8) \cdot M/\mathrm{BW}$ ($1\times$ at $8^3$, $2\times$ at $16^3$; a size-2 dimension counts $1/2$ rather than $d_i/8$, which matters only when $d_{\max} \leq 3$) | `02_topology_mapping.md` §3.4, §3.6 |
 | Torus dim-decomposed Rabenseifner (algorithmic-step counts for an any-to-any substrate; on ring wiring they hold as physical-hop counts only up to $d_i = 4$, where a 4-ring is a 2-cube — AWS Neuron's RDH algorithm treats Trainium's 2D torus as a 4D hypercube [NEURON-CC]. For $d_i \geq 8$ some partners are more than one hop apart, so the per-hop α count rises and multi-hop exchanges share links: at $d_i = 8$, at best 5 hops per dim-phase instead of 3 and a per-dim BW coefficient of $5/4$ instead of $7/8$. See the App. A caveat) | $2 \sum_i \lceil \log_2 d_i \rceil$ | $2(N-1)/N \to 2$ | — | `02_topology_mapping.md` App. A |
-| Full mesh | identical to star at $\alpha \to \alpha_{\mathrm{link}}$ | $2(N-1)/N \to 2$ | $(N-1)/N \cdot M/\mathrm{BW}$ | `02_topology_mapping.md` §4.1 |
+| Full mesh (serial port slots; for links driven at once see §9) | identical to star at $\alpha \to \alpha_{\mathrm{link}}$ | $2(N-1)/N \to 2$ | $(N-1)/N \cdot M/\mathrm{BW}$ | `02_topology_mapping.md` §4.1 |
 | $k$-D mesh (no wraparound) | $2 \sum_i (d_i - 1)$ | $2(N-1)/N \to 2$ | $(d_{\max}/4) \cdot M/\mathrm{BW}$ — 2× worse than torus | `02_topology_mapping.md` §4.2 |
 
 Bisection: torus $\mathrm{BW}\_{\mathrm{bisect}} = (2N/d_{\max}) \cdot \mathrm{BW}$; fat-tree $N \cdot \mathrm{BW} / (2s)$ at oversubscription $s$.
@@ -185,6 +186,37 @@ See `05_contention_and_congestion.md` §4 for the full calibration profile and �
 
 ---
 
+## 9. Optical circuit switching
+
+A held circuit is a link; the switch is charged only through the port split and the rewiring time (`06_optical_circuit_switching.md`). $G$ is the group size ($N$ in §1–§8); $p$ ports of rate $b$ per rank, $B = p\\,b$ ($p$ even); $w$ partners wired, $k$ circuits on each; $s = \lceil \log_2 G \rceil$; $t_{\mathrm{R}}$ the dark time of a rewired port; one $\alpha_{\mathrm{link}}$ per step, however many partners the step drives. ($k$ and $s$ have these meanings in this section only.)
+
+$$\mathrm{BW}\_{\mathrm{pair}} = \left\lfloor \frac{p}{w} \right\rfloor b \qquad\qquad t_{\mathrm{rewired}} = t_{\mathrm{alg}}(\alpha_{\mathrm{link}},\\; k\\,b) + n_{\mathrm{R}}\\,t_{\mathrm{R}}$$
+
+Fixed wiring is the case $n_{\mathrm{R}} = 0$ of the same cost. The functions for both cases are listed in `06_optical_circuit_switching.md` §4.7.
+
+| Wiring / schedule | Primitive | $n_\alpha$ | BW term | Rewirings | Source |
+|---|---|---|---|---|---|
+| Ring, both ways ($p \ge 2$) | RS / AG (AR: twice) | $\lfloor G/2 \rfloor$ | $(G-1)/G \cdot M/B$ | 0 | `06_optical_circuit_switching.md` §2.2 |
+| Hypercube ($p \ge \lceil \log_2 G \rceil = s$) | AR (Rabenseifner) | $2s$ | $2(G-1)/G \cdot M/(\lfloor p/s \rfloor b)$ | 0 | `06_optical_circuit_switching.md` §2.2 |
+| Mesh, direct exchange ($p \ge G-1$) | RS / AG / A2A | $1$ | $(M/G)/\mathrm{BW}\_{\mathrm{pair}}$ | 0 | `06_optical_circuit_switching.md` §2.3 |
+| Mesh, direct exchange | AR | $2$ | $2\\,(M/G)/\mathrm{BW}\_{\mathrm{pair}}$ | 0 | `06_optical_circuit_switching.md` §2.3 |
+| Mesh, scatter then exchange ($G \ge 3$) | BC / Reduce | $2$ | $2\\,(M/G)/\mathrm{BW}\_{\mathrm{pair}}$ raw / $(M/(G-1))/\mathrm{BW}\_{\mathrm{pair}}$ pipelined | 0 | `06_optical_circuit_switching.md` §2.3 |
+| Stacked, window $w = \lfloor p/k \rfloor$ | AG / RS (rec. doubling / halving) | $s$ | $(G-1)/G \cdot M/(k\\,b)$ | $\lceil s/w \rceil - 1$ | `06_optical_circuit_switching.md` §4.2 |
+| Stacked, window $w$ | AR (Rabenseifner) | $2s$ | $2(G-1)/G \cdot M/(k\\,b)$ | $2(\lceil s/w \rceil - 1)$ | `06_optical_circuit_switching.md` §4.2 |
+| Rotating exchange, $n_{\mathrm{c}} = \lceil (G-1)/p \rceil$ rounds ($\lceil G/p \rceil$ when $G$ and $p$ are both odd) | RS / AG / A2A (AR: twice) | $n_{\mathrm{c}}$ | $n_{\mathrm{c}}\\,(M/G)/b$ | $n_{\mathrm{c}} - 1$ | `06_optical_circuit_switching.md` §4.4 |
+
+**Outer tier of a hierarchy:** $\mathrm{BW}\_{\mathrm{outer}} = \min(\mathrm{BW}\_{\mathrm{nic}},\\; u \lfloor U/w \rfloor b \cdot L/N)$ for $U$ uplinks per block wired to $w$ partner blocks, $u$ of them driven per step (`06_optical_circuit_switching.md` §2.5).
+
+**Attach or move** a block of $S$ bytes, of which a share $f$ still crosses after attaching (`06_optical_circuit_switching.md` §3.3):
+
+$$t_{\mathrm{move}} = h\\,\alpha_{\mathrm{link}} + \frac{S}{\mathrm{BW}\_{\mathrm{path}}} \qquad t_{\mathrm{attach}} = t_{\mathrm{R}} + \alpha_{\mathrm{link}} + \frac{f\\,S}{\mathrm{BW}\_{\mathrm{circuit}}}$$
+
+Attaching wins when $S\\,(1/\mathrm{BW}\_{\mathrm{path}} - f/\mathrm{BW}\_{\mathrm{circuit}}) > t_{\mathrm{R}} - (h-1)\\,\alpha_{\mathrm{link}}$.
+
+**Break-even:** a rewired schedule wins while $t_{\mathrm{R}} < (t_{\mathrm{fixed}} - t_{\mathrm{rewired}}(0))/n_{\mathrm{R}}$; a one-time rewiring pays after $t_{\mathrm{R}}/(t_{\mathrm{before}} - t_{\mathrm{after}})$ collectives (`06_optical_circuit_switching.md` §3.2, §4.5).
+
+---
+
 ## Further reading
 
 - `01_collective_algorithms.md` — α-β model and per-primitive algorithm derivations; algbw / busbw appendix.
@@ -192,4 +224,5 @@ See `05_contention_and_congestion.md` §4 for the full calibration profile and �
 - `03_hierarchical_topologies.md` — multi-tier Clos / fat-tree, composition rules, NVL72 SuperPOD case study, INC at inner / outer tier.
 - `04_in_network_collectives.md` — SHARP-class INC mechanics, AR-only BW-eff doubling, per-primitive ceilings, scale-up vs scale-out, and the ideal $N = 512$ ladder (§3.1).
 - `05_contention_and_congestion.md` — η calibration, per-tier η on hierarchies, realistic re-run of the $N = 512$ ladder.
+- `06_optical_circuit_switching.md` — circuits as links, the port split, direct exchange on a mesh, and the cost of rewiring at the job, event and step scales.
 - `references.md` — primary sources for each formula and empirical value.

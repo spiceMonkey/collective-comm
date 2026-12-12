@@ -93,11 +93,17 @@ class StarCoefficients(Close):
             if name.startswith("_") or name in skip or not inspect.isfunction(fn):
                 continue
             params = list(inspect.signature(fn).parameters)
-            if "bw_Bps" not in params:
+            dead = [p for p in params if p.endswith("bw_Bps")]
+            if not dead:
                 continue                                   # the hierarchical helpers take per-tier values
-            args = {"M": 1.0, "G": 8, "dims": (4, 2), "alpha_s": 1.0, "bw_Bps": 0.0}
-            with self.assertRaises(ValueError, msg=name):
-                fn(*[args[p] for p in params if p in args])
+            args = {"M": 1.0, "G": 8, "dims": (4, 2), "alpha_s": 1.0, "S": 1.0, "wired": 2,
+                    "t_reconf_s": 0.0, "algorithm": "recursive_doubling_all_gather", "ports": 4}
+            for p in dead:                                 # each bandwidth argument in turn
+                call = dict(args, **{q: 1.0 for q in dead})
+                fn(*[call[q] for q in params if q in call])
+                call[p] = 0.0
+                with self.assertRaises(ValueError, msg=f"{name}({p}=0)"):
+                    fn(*[call[q] for q in params if q in call])
 
     def test_groupless_functions(self):
         self.pair_is((cc.p2p_hop(0.0, 1.0, 1.0), cc.p2p_hop(1.0, 0.0, 1.0)), (1, 1), "p2p_hop")
@@ -269,6 +275,415 @@ class PinnedAnchors(unittest.TestCase):
         self.assertEqual(cc.ANCHOR_TOLERANCE_US, 0.005)
 
 
+class CircuitSwitching(Close):
+    """06_optical_circuit_switching.md: circuits as links, direct exchange, rewiring."""
+
+    def test_direct_exchange_coefficients(self):
+        one_step = (cc.direct_exchange_reduce_scatter, cc.direct_exchange_all_gather, cc.direct_exchange_a2a)
+        two_step = (cc.direct_exchange_broadcast, cc.direct_exchange_reduce)
+        for g in GROUPS:
+            for fn in one_step:
+                self.pair_is(pair(fn, g), (1, 1 / g), f"{fn.__name__} at G={g}")
+            self.pair_is(pair(cc.direct_exchange_all_reduce, g), (2, 2 / g), f"all-reduce at G={g}")
+            for fn in two_step:                              # G pieces: the root keeps one and sends it in step 2
+                want = (1, 1) if g == 2 else (2, 2 / g)
+                self.pair_is(pair(fn, g), want, f"{fn.__name__} at G={g}")
+        for fn in one_step + two_step + (cc.direct_exchange_all_reduce,):
+            self.assertEqual(fn(1.0, 1, 1.0, 1.0), 0.0, fn.__name__)
+        for fn in two_step:                                  # forwarding while receiving: the steps overlap
+            for g in GROUPS:
+                want = (1, 1) if g == 2 else (2, 1 / (g - 1))
+                self.pair_is(pair(fn, g, pipelined=True), want, f"{fn.__name__} pipelined at G={g}")
+
+    def test_even_spread_recovers_the_whole_budget(self):
+        # p = G − 1 ports of rate b, one circuit per peer: budget B = (G − 1)·b.
+        M, alpha, b = 3.0e6, 2.0e-6, 25.0e9
+        for g in (2, 3, 6, 9):
+            pair_bw = cc.circuit_bw(g - 1, b, wired=g - 1)
+            self.close(pair_bw, b)
+            B = (g - 1) * b
+            self.close(cc.direct_exchange_all_reduce(M, g, alpha, pair_bw), 2 * alpha + 2 * (g - 1) / g * M / B)
+            self.close(cc.direct_exchange_a2a(M, g, alpha, pair_bw), alpha + (g - 1) / g * M / B)
+            if g > 2:
+                self.close(cc.direct_exchange_broadcast(M, g, alpha, pair_bw), 2 * alpha + 2 * (g - 1) / g * M / B)
+                self.close(cc.direct_exchange_reduce(M, g, alpha, pair_bw, pipelined=True), 2 * alpha + M / B)
+
+    def test_mesh_broadcast_schedule_delivers_every_piece(self):
+        """§2.3: G pieces; step 1 root -> peer j: piece j; step 2 peers exchange and the root sends piece 0.
+        No circuit carries more than one piece per direction in a step."""
+        for g in (3, 4, 7, 12):
+            held = {r: set() for r in range(g)}
+            held[0] = set(range(g))
+            steps = [[(0, j, j) for j in range(1, g)],
+                     [(i, j, i) for i in range(1, g) for j in range(1, g) if i != j] + [(0, j, 0) for j in range(1, g)]]
+            for sends in steps:
+                self.assertEqual(len({(a, b) for a, b, _ in sends}), len(sends), "one piece per directed pair")
+                for a, _b, piece in sends:
+                    self.assertIn(piece, held[a])
+                for _a, b, piece in sends:
+                    held[b] = held[b] | {piece}
+            self.assertTrue(all(h == set(range(g)) for h in held.values()), g)
+            # reduce, the time reverse: piece j of every vector goes to rank j, then rank j sends its sum to the root
+            summed = {r: {(r, r)} for r in range(g)}         # (piece, contributor) pairs held reduced at rank r
+            first = [(i, j, j) for i in range(g) for j in range(g) if i != j]
+            self.assertEqual(len({(a, b) for a, b, _ in first}), len(first), "one piece per directed pair")
+            for i, j, piece in first:
+                summed[j] = summed[j] | {(piece, i)}
+            at_root = set(summed[0])
+            for j in range(1, g):                            # second step: one piece per peer, to the root
+                self.assertEqual(summed[j], {(j, i) for i in range(g)})
+                at_root |= summed[j]
+            self.assertEqual(at_root, {(piece, i) for piece in range(g) for i in range(g)})
+            # the cost charged is two steps of one piece per pair
+            self.pair_is(pair(cc.direct_exchange_broadcast, g), (2, 2 / g), f"broadcast at G={g}")
+            self.pair_is(pair(cc.direct_exchange_reduce, g), (2, 2 / g), f"reduce at G={g}")
+
+    def test_two_way_ring(self):
+        fns = (cc.two_way_ring_reduce_scatter, cc.two_way_ring_all_gather)
+        for g in GROUPS:
+            for fn in fns:
+                self.pair_is(pair(fn, g), (g // 2, (g - 1) / g), f"{fn.__name__} at G={g}")
+            self.pair_is(pair(cc.two_way_ring_all_reduce, g), (2 * (g // 2), 2 * (g - 1) / g), f"all-reduce at G={g}")
+        M, alpha, B = 16.0e6, 2.0e-6, 800.0e9
+        for g in GROUPS:
+            self.close(cc.two_way_ring_all_reduce(M, g, alpha, B),
+                       cc.two_way_ring_reduce_scatter(M, g, alpha, B) + cc.two_way_ring_all_gather(M, g, alpha, B))
+            # the one-way ring's bytes at the whole budget, in about half the steps
+            self.close(cc.two_way_ring_all_reduce(M, g, 0.0, B), cc.ring_all_reduce(M, g, 0.0, B))
+            self.assertLessEqual(cc.two_way_ring_all_reduce(M, g, alpha, B), cc.ring_all_reduce(M, g, alpha, B))
+        for fn in fns + (cc.two_way_ring_all_reduce,):
+            self.assertEqual(fn(1.0, 1, 1.0, 1.0), 0.0, fn.__name__)
+
+    def test_two_way_ring_schedule(self):
+        """§2.2, by simulation: shard j's partial sums converge on rank j along two arcs. Checks that every
+        contribution arrives once, that a rank sends one message per direction per step, and the byte count."""
+        from fractions import Fraction as F
+        for g in list(range(2, 20)) + [64, 65]:
+            hops = g // 2
+            got = {j: [{j}, {j}] for j in range(g)}          # contributors to each half of shard j at rank j
+            sent = {}                                        # (step, rank, direction) -> shards on that link
+            for j in range(g):
+                for d in (1, -1):
+                    start = (j - d * hops) % g
+                    if g % 2 == 0:                           # the opposite rank gives one half to each arc
+                        part = [{start}, set()] if d == 1 else [set(), {start}]
+                        size = F(1, 2)
+                    else:
+                        part, size = [{start}, {start}], F(1)
+                    r = start
+                    for step in range(1, hops + 1):
+                        self.assertNotIn((step, r, d), sent)
+                        sent[(step, r, d)] = size
+                        r = (r + d) % g
+                        if r != j:
+                            part = [part[0] | {r}, part[1] | {r}]
+                            size = F(1)
+                    for h in (0, 1):
+                        self.assertFalse(got[j][h] & part[h])
+                        got[j][h] = got[j][h] | part[h]
+            self.assertTrue(all(h == set(range(g)) for halves in got.values() for h in halves), g)
+            per_step = [max(v for (st, _r, _d), v in sent.items() if st == step) for step in range(1, hops + 1)]
+            # each step moves its largest message at B/2 per direction: sum · (M/G) / (B/2), in units of M/B
+            self.assertEqual(sum(per_step) * 2 / F(g), F(g - 1, g), g)
+            self.pair_is(pair(cc.two_way_ring_reduce_scatter, g), (hops, (g - 1) / g), f"G={g}")
+
+    def test_circuit_bw(self):
+        b = 10.0
+        self.assertEqual(cc.circuit_bw(8, b, wired=2), 4 * b)             # one-direction ring: half the budget
+        self.assertEqual(cc.circuit_bw(8, b, wired=2, used=2), 8 * b)
+        self.assertEqual(cc.circuit_bw(8, b, wired=7, used=7), 7 * b)     # ⌊8/7⌋ = 1 circuit each, one port dark
+        self.assertEqual(cc.circuit_bw(8, b, wired=3), 2 * b)             # ⌊8/3⌋ = 2
+        self.assertEqual(cc.circuit_bw(64, b, wired=7, used=7, sharers=16), 7 * 9 * b / 16)
+        self.assertEqual(cc.circuit_bw(64, b, wired=7, used=7, sharers=16, cap_Bps=5.0), 5.0)
+        self.assertEqual(cc.circuit_bw(1, b, wired=1), b)
+        for bad in (dict(ports=0, wired=1), dict(ports=4, wired=5), dict(ports=4, wired=2, used=3),
+                    dict(ports=4, wired=0), dict(ports=4.5, wired=2), dict(ports=4, wired=2, sharers=0)):
+            with self.assertRaises(ValueError, msg=str(bad)):
+                cc.circuit_bw(port_bw_Bps=b, **bad)
+        for bw, cap in ((0.0, None), (-1.0, None), (b, 0.0)):
+            with self.assertRaises(ValueError):
+                cc.circuit_bw(4, bw, wired=2, cap_Bps=cap)
+
+    def test_reconfiguration_counts(self):
+        one_pass = ("recursive_doubling_all_gather", "recursive_halving_reduce_scatter")
+        for g in (2, 4, 8, 16, 64, 512, 4096, 6, 72):
+            s = lg(g)
+            for ports in (1, 2, 3, 4, 5, 8, 12, 16):
+                for k in (1, 2, 3, 4):
+                    if k > ports:
+                        continue
+                    w = ports // k
+                    configs = -(-s // w)
+                    for name in one_pass:
+                        self.assertEqual(cc.reconfigurations_needed(name, g, ports, k), configs - 1, (name, g, ports, k))
+                        self.assertEqual(cc.reconfigurations_needed(name, g, ports, k, preconfigured=False), configs)
+                    self.assertEqual(cc.reconfigurations_needed("rabenseifner_all_reduce", g, ports, k),
+                                     2 * (configs - 1), (g, ports, k))
+        # Bruck, written out by hand. G = 8: steps need {+1, −1}, {+2, −2}, {4}.
+        for ports, want in ((2, 2), (3, 1), (4, 1), (5, 0), (8, 0)):
+            self.assertEqual(cc.reconfigurations_needed("bruck_a2a", 8, ports), want, ports)
+        # G = 6 (not a power of two): shifts ±1, ±2, ±4, and ±4 are the ranks ∓2, so step 3 reuses step 2's partners.
+        for ports, want in ((2, 1), (3, 1), (4, 0), (5, 0), (6, 0)):
+            self.assertEqual(cc.reconfigurations_needed("bruck_a2a", 6, ports), want, ports)
+        self.assertEqual(cc.reconfigurations_needed("bruck_a2a", 3, 2), 0)      # two ports wire the whole triangle
+        self.assertEqual(cc.reconfigurations_needed("bruck_a2a", 72, 12), 0)    # ±64 are the ranks ∓8
+        # against a search over every way to cut the steps into configurations, on real ranks
+        for g in range(2, 40):
+            shifts = [frozenset({2 ** d % g, -(2 ** d) % g}) for d in range(lg(g))]
+            for w in range(2, 9):
+                best = {0: 0}                                # steps covered -> fewest configurations
+                for end in range(1, len(shifts) + 1):
+                    fits = [best[a] + 1 for a in range(end) if a in best
+                            and len(frozenset().union(*shifts[a:end])) <= w]
+                    if fits:
+                        best[end] = min(fits)
+                self.assertEqual(cc.reconfigurations_needed("bruck_a2a", g, w, preconfigured=False),
+                                 best[len(shifts)], (g, w))
+        self.assertEqual(cc.reconfigurations_needed("bruck_a2a", 8, 4, circuits_per_partner=2), 2)
+        self.assertEqual(cc.reconfigurations_needed("bruck_a2a", 2, 1), 0)      # one partner, both ways
+        with self.assertRaises(ValueError):
+            cc.reconfigurations_needed("bruck_a2a", 8, 1)                       # a step needs two partners
+        with self.assertRaises(ValueError):
+            cc.reconfigurations_needed("ring_all_reduce", 8, 2)
+        with self.assertRaises(ValueError):
+            cc.reconfigurations_needed("bruck_a2a", 8, 2, circuits_per_partner=3)
+        for name in one_pass + ("rabenseifner_all_reduce", "bruck_a2a"):
+            self.assertEqual(cc.reconfigurations_needed(name, 1, 1), 0)
+
+    def test_rewired_cost_is_the_primitive_plus_the_rewirings(self):
+        M, alpha, b = 16.0e6, 2.0e-6, 100.0e9
+        for name, fn in (("recursive_doubling_all_gather", cc.recursive_doubling_all_gather),
+                         ("recursive_halving_reduce_scatter", cc.recursive_halving_reduce_scatter),
+                         ("rabenseifner_all_reduce", cc.rabenseifner_all_reduce), ("bruck_a2a", cc.bruck_a2a)):
+            for g in (8, 64, 72):
+                for ports, k in ((4, 1), (4, 2), (8, 2), (8, 4), (16, 1)):
+                    n_r = cc.reconfigurations_needed(name, g, ports, k)
+                    base = fn(M, g, alpha, k * b)
+                    self.close(cc.rewired_cost(name, M, g, alpha, b, ports, 0.0, k), base)
+                    for t_r in (1.0e-6, 1.0e-3):
+                        self.close(cc.rewired_cost(name, M, g, alpha, b, ports, t_r, k), base + n_r * t_r)
+                        self.close(cc.rewired_cost(name, M, g, alpha, b, ports, t_r, k, preconfigured=False),
+                                   base + (n_r + 1) * t_r)
+            self.assertEqual(cc.rewired_cost(name, M, 1, alpha, b, 4, 1.0), 0.0)
+        # enough ports for every partner: no rewiring, whatever t_R is (an unbounded one included)
+        for t_r in (5.0, math.inf):
+            self.close(cc.rewired_cost("recursive_doubling_all_gather", M, 64, alpha, b, 6, t_r),
+                       cc.recursive_doubling_all_gather(M, 64, alpha, b))
+        # counts written out, so that the cost does not lean on reconfigurations_needed alone
+        self.close(cc.rewired_cost("rabenseifner_all_reduce", M, 64, alpha, b, 8, 1.0e-3, 8),
+                   cc.rabenseifner_all_reduce(M, 64, alpha, 8 * b) + 10 * 1.0e-3)
+        self.close(cc.rewired_cost("bruck_a2a", M, 72, alpha, b, 12, 1.0e-3), cc.bruck_a2a(M, 72, alpha, b))
+        self.close(cc.rewired_cost("bruck_a2a", M, 8, alpha, b, 2, 1.0e-3), cc.bruck_a2a(M, 8, alpha, b) + 2 * 1.0e-3)
+        for bad in (dict(algorithm="no_such_algorithm", G=1), dict(algorithm="ring_all_reduce", G=8)):
+            with self.assertRaises(ValueError):
+                cc.rewired_cost(bad["algorithm"], M, bad["G"], alpha, b, 4, 1.0)
+
+    def test_overlapped_rewiring(self):
+        M, alpha, b = 16.0e6, 2.0e-6, 100.0e9
+        names = ("recursive_doubling_all_gather", "recursive_halving_reduce_scatter",
+                 "rabenseifner_all_reduce", "bruck_a2a")
+        for name in names:
+            for g in (4, 16, 512):
+                for ports, k in ((2, 1), (2, 2), (4, 1), (4, 2), (6, 1), (8, 2)):
+                    if name == "bruck_a2a" and ports // k < 2 and g > 2:
+                        continue
+                    for t_r in (0.0, 1.0e-7, 1.0e-5, 1.0e-2):
+                        wait = cc.rewired_cost(name, M, g, alpha, b, ports, t_r, k)
+                        over = cc.rewired_cost(name, M, g, alpha, b, ports, t_r, k, overlap=True)
+                        self.assertLessEqual(over, wait * (1 + 1e-12), (name, g, ports, k, t_r))
+                        if t_r == 0.0 or ports // k == 1:
+                            self.close(over, wait, f"{name} G={g} p={ports} k={k} t_R={t_r}")
+        # By hand: recursive doubling, G = 16, two ports, one circuit per partner.
+        # Steps τ0..τ3 with payloads M/16, M/8, M/4, M/2; partners 0 and 1 are wired first.
+        tau = [alpha + M * 2 ** d / 16 / b for d in range(4)]
+        t_r = 1.0e-3                                    # longer than any step
+        # port of partner 0 is free at τ0 and ready for partner 2 at τ0 + t_R; step 2 waits for it.
+        # port of partner 1 is free at τ0 + τ1 and ready for partner 3 at τ0 + τ1 + t_R < end of step 2.
+        want = tau[0] + t_r + tau[2] + tau[3]
+        self.close(cc.rewired_cost("recursive_doubling_all_gather", M, 16, alpha, b, 2, t_r, overlap=True), want)
+        self.close(cc.rewired_cost("recursive_doubling_all_gather", M, 16, alpha, b, 2, t_r), sum(tau) + t_r)
+        with self.assertRaises(ValueError):
+            cc.rewired_cost("recursive_doubling_all_gather", M, 6, alpha, b, 2, t_r, overlap=True)
+        # the first configuration is not set beforehand: every first-used port group is ready at t_R
+        self.close(cc.rewired_cost("recursive_doubling_all_gather", M, 16, alpha, b, 2, t_r,
+                                   preconfigured=False, overlap=True), t_r + tau[0] + t_r + tau[2] + tau[3])
+        # Rabenseifner, G = 16, two ports (w = 2), by hand. Steps a b c d | d c b a with payloads
+        # M/2, M/4, M/8, M/16 and back; a and b are wired first. With t_R longer than any step:
+        #   a's ports free at h0, ready for c at h0 + t_R;  b's free at h0 + h1, ready for d at h0 + h1 + t_R;
+        #   d is then used twice; c's ports free at h0 + t_R + h2 and stay for the return of c;
+        #   the return of b takes d's ports, free after the second d; the return of a takes c's, free after c.
+        h = [alpha + M / 2 ** (d + 1) / b for d in range(4)]
+        t_c = h[0] + t_r + h[2]                         # end of step c
+        t_d = max(t_c, h[0] + h[1] + t_r) + h[3]        # end of the first d
+        t_c2 = t_d + h[3] + h[2]                        # second d, then c again: both still wired
+        t_b2 = max(t_c2, t_d + h[3] + t_r) + h[1]       # b needs d's ports, released after the second d
+        t_a2 = max(t_b2, t_c2 + t_r) + h[0]             # a needs c's ports, released after the second c
+        self.close(cc.rewired_cost("rabenseifner_all_reduce", M, 16, alpha, b, 2, t_r, overlap=True), t_a2)
+        # the chapter's row: G = 64, eight ports, four circuits per partner, 10 μs
+        self.close(cc.rewired_cost("rabenseifner_all_reduce", M, 64, alpha, b, 8, 1.0e-5, 4, overlap=True), 122.25e-6)
+        # Bruck holds two port groups per step: with w = 2 nothing can be hidden, with w = 4 a short t_R is
+        for g in (16, 64):
+            wait = cc.rewired_cost("bruck_a2a", M, g, alpha, b, 8, 1.0e-6, 4)
+            self.close(cc.rewired_cost("bruck_a2a", M, g, alpha, b, 8, 1.0e-6, 4, overlap=True), wait)
+            self.close(cc.rewired_cost("bruck_a2a", M, g, alpha, b, 8, 1.0e-6, 2, overlap=True),
+                       cc.bruck_a2a(M, g, alpha, 2 * b))
+        # Bruck, G = 16, three port groups (w = 3), t_R longer than a step, by hand. Steps need the shifts
+        # {±1}, {±2}, {±4}, {8}; ±1 and +2 are wired first. Step 2 waits for −2 on a group released after step 1;
+        # step 3 gets +4 on the spare group but waits for −4 on one released after step 2; the last step's one
+        # partner fits on a group that rewires during step 3. Two waits: a step needs BOTH its partners up.
+        step = alpha + M / 2 / b
+        self.close(cc.rewired_cost("bruck_a2a", M, 16, alpha, b, 3, t_r, overlap=True), 4 * step + 2 * t_r)
+        with self.assertRaises(ValueError):
+            cc.rewired_cost("recursive_doubling_all_gather", M, 16, alpha, 0.0, 2, t_r, overlap=True)
+
+    def test_fixed_wiring_is_the_case_of_no_rewiring(self):
+        # §4.7: every rewiring calculator returns the fixed-wiring result when nothing has to be rewired
+        alpha, b = 2.0e-6, 100.0e9
+        fixed = {"recursive_doubling_all_gather": cc.recursive_doubling_all_gather,
+                 "recursive_halving_reduce_scatter": cc.recursive_halving_reduce_scatter,
+                 "rabenseifner_all_reduce": cc.rabenseifner_all_reduce, "bruck_a2a": cc.bruck_a2a}
+        for g in (8, 64, 1024):
+            s = g.bit_length() - 1
+            for ports in (2 * s - 1, 2 * s, 4 * s, 64):
+                for M in (1.0e6, 1.0e9):
+                    for name, fn in fixed.items():
+                        partners = 2 * s - 1 if name == "bruck_a2a" else s
+                        k = ports // partners
+                        self.assertEqual(cc.reconfigurations_needed(name, g, ports, k), 0, (name, g, ports))
+                        want = fn(M, g, alpha, cc.circuit_bw(ports, b, wired=partners))      # hypercube wiring, §2.2
+                        for t_r in (0.0, 1.0e-2, math.inf):
+                            self.close(cc.rewired_cost(name, M, g, alpha, b, ports, t_r, k), want, (name, g, ports))
+        for g, ports in ((8, 7), (64, 63), (64, 130)):
+            pair_bw = cc.circuit_bw(ports, b, wired=g - 1)                                   # mesh wiring, §2.3
+            for t_r in (0.0, 1.0e-2, math.inf):
+                self.close(cc.rotating_exchange(16.0e6, g, alpha, b, ports, t_r),
+                           cc.direct_exchange_reduce_scatter(16.0e6, g, alpha, pair_bw))
+                self.close(cc.rotating_exchange(16.0e6, g, alpha, b, ports, t_r, passes=2),
+                           cc.direct_exchange_all_reduce(16.0e6, g, alpha, pair_bw))
+        for S in (1.0e3, 1.0e9):                                                             # a circuit already in place
+            self.close(cc.attach_time(S, alpha, b, 0.0), cc.p2p_hop(S, alpha, b))
+
+    def test_rotating_exchange(self):
+        # rounds, written out: (G, ports) -> configurations
+        for (g, ports), want in {(8, 7): 1, (8, 16): 1, (8, 1): 7, (8, 2): 4, (8, 3): 3, (8, 4): 2,
+                                 (9, 2): 4, (9, 4): 2, (9, 1): 9, (9, 3): 3, (5, 1): 5, (5, 3): 2,
+                                 # odd group and odd ports: one rank sits out of every round, so ⌈G/p⌉, not ⌈(G−1)/p⌉
+                                 (7, 3): 3, (15, 7): 3, (71, 7): 11, (7, 5): 2, (15, 2): 7, (64, 7): 9,
+                                 (512, 8): 64, (2, 1): 1, (1, 4): 0}.items():
+            self.assertEqual(cc.exchange_rounds(g, ports), want, (g, ports))
+        M, alpha, b, t_r = 16.0e6, 2.0e-6, 100.0e9, 1.0e-5
+        for g, ports in ((8, 2), (9, 4), (512, 8), (64, 6)):
+            n_c = cc.exchange_rounds(g, ports)
+            one = n_c * (alpha + M / g / b) + (n_c - 1) * t_r
+            self.close(cc.rotating_exchange(M, g, alpha, b, ports, t_r), one)
+            self.close(cc.rotating_exchange(M, g, alpha, b, ports, t_r, passes=2), 2 * one)
+            self.close(cc.rotating_exchange(M, g, alpha, b, ports, t_r, preconfigured=False), one + t_r)
+            self.close(cc.rotating_exchange(M, g, alpha, b, ports, t_r, passes=2, preconfigured=False), 2 * one + t_r)
+        # written out: G = 7 on 3 ports is three rounds, with idle ports, so the BW term is 9/7 and not 6/7 of M/b·(1/3)
+        self.close(cc.rotating_exchange(M, 7, alpha, b, 3, t_r), 3 * (alpha + M / 7 / b) + 2 * t_r)
+        self.close(cc.rotating_exchange(M, 64, alpha, b, 8, t_r, passes=2), 16 * (alpha + M / 64 / b) + 14 * t_r)
+        # enough ports for every peer: the wired mesh of §2.3, whatever t_R is
+        for g, ports in ((8, 7), (8, 14), (8, 20), (3, 2)):
+            pair_bw = cc.circuit_bw(ports, b, wired=g - 1)
+            self.close(cc.rotating_exchange(M, g, alpha, b, ports, 5.0), cc.direct_exchange_a2a(M, g, alpha, pair_bw))
+            self.close(cc.rotating_exchange(M, g, alpha, b, ports, 5.0, passes=2),
+                       cc.direct_exchange_all_reduce(M, g, alpha, pair_bw))
+        # when the ports divide the peers the BW term is pairwise's at the whole budget
+        self.close(cc.rotating_exchange(M, 64, 0.0, b, 7, 0.0), cc.pairwise_a2a(M, 64, 0.0, 7 * b))
+        self.assertEqual(cc.rotating_exchange(M, 1, alpha, b, 4, t_r), 0.0)
+        # one round needs no rewiring, so an unbounded t_R costs nothing unless the first wiring is charged
+        self.close(cc.rotating_exchange(M, 8, alpha, b, 7, math.inf), cc.direct_exchange_a2a(M, 8, alpha, b))
+        self.assertEqual(cc.rotating_exchange(M, 8, alpha, b, 7, math.inf, preconfigured=False), math.inf)
+        with self.assertRaises(ValueError):
+            cc.rotating_exchange(M, 1, alpha, b, 4, t_r, passes=7)
+        for bad in (dict(passes=3), dict(passes=0)):
+            with self.assertRaises(ValueError):
+                cc.rotating_exchange(M, 8, alpha, b, 2, t_r, **bad)
+        with self.assertRaises(ValueError):
+            cc.rotating_exchange(M, 8, alpha, b, 0, t_r)
+        with self.assertRaises(ValueError):
+            cc.rotating_exchange(M, 8, alpha, b, 2, -1.0)
+
+    def test_break_even_reconfiguration_time(self):
+        alpha, b, ports, g = 2.0e-6, 100.0e9, 8, 64
+        for M in (16.0e6, 4.0e9):                       # the same margin at both payloads: only latency differs
+            static = cc.two_way_ring_all_reduce(M, g, alpha, cc.circuit_bw(ports, b, wired=2, used=2))
+            zero = cc.rewired_cost("rabenseifner_all_reduce", M, g, alpha, b, ports, 0.0, circuits_per_partner=8)
+            t_star = cc.reconfiguration_break_even(static, zero, 10)
+            self.close(t_star, (g / 2 - 6) / (6 - 1) * alpha)                  # (G/2 − s)/(s − 1) · α = 10.4 μs
+            self.close(cc.rewired_cost("rabenseifner_all_reduce", M, g, alpha, b, ports, t_star, 8), static)
+        self.assertEqual(cc.reconfiguration_break_even(1.0, 2.0, 3), 0.0)
+        self.assertEqual(cc.reconfiguration_break_even(1.0, 2.0, 0), 0.0)       # slower even with no rewiring
+        self.assertEqual(cc.reconfiguration_break_even(2.0, 1.0, 0), math.inf)
+        self.assertEqual(cc.reconfiguration_break_even(1.0, 1.0, 0), math.inf)  # no slower, nothing to rewire
+        self.assertEqual(cc.reconfiguration_break_even(1.0, 1.0, 4), 0.0)
+        for bad in ((1.0, 1.0, -1), (1.0, 1.0, 1.5), (-1.0, 1.0, 1), (1.0, -1.0, 1), (math.nan, 1.0, 0),
+                    (2.0, math.nan, 3), (math.inf, math.inf, 2)):
+            with self.assertRaises(ValueError, msg=str(bad)):
+                cc.reconfiguration_break_even(*bad)
+
+    def test_attach_or_transfer(self):
+        alpha, path, circuit, t_r = 2.0e-6, 25.0e9, 100.0e9, 10.0e-3
+        self.close(cc.attach_time(8.0e9, alpha, circuit, t_r), t_r + alpha + 8.0e9 / circuit)
+        self.close(cc.attach_time(8.0e9, alpha, circuit, t_r, read_fraction=0.0), t_r + alpha)
+        self.close(cc.attach_time(8.0e9, alpha, circuit, t_r, read_fraction=0.25), t_r + alpha + 2.0e9 / circuit)
+        for hops, f in ((1, 1.0), (1, 0.0), (3, 0.5), (2, 1.0)):
+            s_star = cc.attach_break_even_bytes(t_r, alpha, path, circuit, hops=hops, read_fraction=f)
+            move = hops * alpha + s_star / path                          # pipelined relay over the existing hops
+            self.close(cc.attach_time(s_star, alpha, circuit, t_r, read_fraction=f), move, f"h={hops} f={f}")
+        self.close(cc.attach_break_even_bytes(t_r, alpha, path, circuit, read_fraction=0.0), t_r * path)
+        self.close(cc.attach_break_even_bytes(t_r, alpha, path, circuit, hops=3, read_fraction=0.0),
+                   (t_r - 2 * alpha) * path)
+        # a circuit no faster than the path never wins on a block that is read in full, over one link
+        self.assertEqual(cc.attach_break_even_bytes(t_r, alpha, 100.0e9, 100.0e9), math.inf)
+        self.assertEqual(cc.attach_break_even_bytes(t_r, alpha, 100.0e9, 50.0e9), math.inf)
+        self.assertEqual(cc.attach_win_range_bytes(t_r, alpha, 100.0e9, 50.0e9), (math.inf, math.inf))
+        low, high = cc.attach_win_range_bytes(t_r, alpha, path, circuit, read_fraction=0.0)
+        self.close(low, t_r * path)
+        self.assertEqual(high, math.inf)
+        # rewiring faster than the relay's extra latencies: attaching wins from the first byte
+        self.assertEqual(cc.attach_break_even_bytes(1.0e-6, alpha, path, circuit, hops=3), 0.0)
+        # f·BW_path = BW_circuit is the equal-rate case even when the two divisions round differently
+        self.assertNotEqual(1.0 / 20.0e9, 0.15 / 3.0e9)
+        self.assertEqual(cc.attach_win_range_bytes(t_r, alpha, 20.0e9, 3.0e9, hops=3, read_fraction=0.15),
+                         (math.inf, math.inf))
+        self.assertEqual(cc.attach_win_range_bytes(1.0e-9, alpha, 100.0e9, 5.0e9, hops=3, read_fraction=0.05),
+                         (0.0, math.inf))
+        self.assertEqual(cc.attach_break_even_bytes(t_r, alpha, 20.0e9, 3.0e9, hops=3, read_fraction=0.15), math.inf)
+        #   ... also on an equally fast circuit, at every size
+        self.assertEqual(cc.attach_win_range_bytes(1.0e-6, alpha, 100.0e9, 100.0e9, hops=3), (0.0, math.inf))
+        #   ... and on a slower one up to a limit: 3 μs of head start against 10 ps per byte lost
+        low, high = cc.attach_win_range_bytes(1.0e-6, alpha, 100.0e9, 50.0e9, hops=3)
+        self.assertEqual(low, 0.0)
+        self.close(high, 3.0e-6 / (1 / 50.0e9 - 1 / 100.0e9))
+        self.assertEqual(cc.attach_break_even_bytes(1.0e-6, alpha, 100.0e9, 50.0e9, hops=3), 0.0)
+        # equal head start and equal rates: a tie at every size, so never strictly faster
+        self.assertEqual(cc.attach_win_range_bytes(2 * alpha, alpha, 100.0e9, 100.0e9, hops=3), (math.inf, math.inf))
+        # the range is what a direct comparison of the two costs gives
+        for t_x, p_bw, c_bw, hops, f in ((1.0e-6, 100.0e9, 100.0e9, 3, 1.0), (1.0e-6, 100.0e9, 50.0e9, 3, 1.0),
+                                         (t_r, path, circuit, 2, 1.0), (t_r, 100.0e9, 100.0e9, 1, 0.5),
+                                         (9.0e-7, 100.0e9, 100.0e9, 2, 1.0), (t_r, 100.0e9, 50.0e9, 4, 1.0)):
+            low, high = cc.attach_win_range_bytes(t_x, alpha, p_bw, c_bw, hops=hops, read_fraction=f)
+            for S in (0.0, 1.0, 1.0e3, 1.0e5, 2.9e5, 3.1e5, 1.0e6, 1.0e9, 1.0e12, 1.0e15):
+                wins = cc.attach_time(S, alpha, c_bw, t_x, read_fraction=f) < hops * alpha + S / p_bw
+                if S not in (low, high):
+                    self.assertEqual(wins, low < S < high, (t_x, p_bw, c_bw, hops, f, S))
+        for bad in (dict(read_fraction=1.5), dict(read_fraction=-0.1), dict(hops=0), dict(t_reconf_s=-1.0),
+                    dict(alpha_s=-1.0), dict(path_bw_Bps=0.0), dict(circuit_bw_Bps=0.0)):
+            call = dict(t_reconf_s=t_r, alpha_s=alpha, path_bw_Bps=path, circuit_bw_Bps=circuit)
+            call.update(bad)
+            with self.assertRaises(ValueError, msg=str(bad)):
+                cc.attach_break_even_bytes(**call)
+        with self.assertRaises(ValueError):
+            cc.attach_time(1.0, alpha, circuit, t_r, read_fraction=-0.5)
+        with self.assertRaises(ValueError):
+            cc.attach_time(1.0, alpha, circuit, -1.0)
+        with self.assertRaises(ValueError):
+            cc.attach_time(1.0, alpha, circuit, t_r, read_fraction=2.0)
+        with self.assertRaises(ValueError):
+            cc.rewired_cost("bruck_a2a", 1.0, 8, alpha, circuit, 4, -1.0)
+
+
 class Registry(Close):
     """Every row of ``util.registry`` equals the closed form it is labelled with, at the default anchor."""
 
@@ -294,6 +709,13 @@ class Registry(Close):
         "inc_reduce_scatter": (2, R), "torus_reduce_scatter": (21, R),
         "pairwise_a2a": (511, R), "ring_relay_a2a": (256, 64), "bruck_a2a": (9, 4.5), "inc_a2a": (2, R),
         "torus_a2a": (12, 1), "torus_a2a (mesh)": (21, 2),
+        # ring on circuits driven both ways, whole budget (06_optical_circuit_switching.md §2.2)
+        "two_way_ring_all_reduce": (512, 2 * R), "two_way_ring_all_gather": (256, R),
+        "two_way_ring_reduce_scatter": (256, R),
+        # wired mesh with the budget spread over G − 1 = 511 peers (06_optical_circuit_switching.md §2.3)
+        "direct_exchange_broadcast": (2, 2 * R), "direct_exchange_reduce": (2, 2 * R),
+        "direct_exchange_all_reduce": (2, 2 * 511 / 512), "direct_exchange_all_gather": (1, 511 / 512),
+        "direct_exchange_reduce_scatter": (1, 511 / 512), "direct_exchange_a2a": (1, 511 / 512),
     }
 
     def test_rows(self):
@@ -311,7 +733,11 @@ class Registry(Close):
 
     def test_every_cost_function_is_registered(self):
         skip = {"apply_eta", "realistic_cost", "canonical_anchors",
-                "hierarchical_all_reduce", "hierarchical_all_gather", "hierarchical_reduce_scatter"}
+                "hierarchical_all_reduce", "hierarchical_all_gather", "hierarchical_reduce_scatter",
+                # circuit helpers: they need a port count or a reconfiguration time, which have no anchor
+                "circuit_bw", "attach_time", "attach_break_even_bytes", "attach_win_range_bytes",
+                "reconfigurations_needed",
+                "rewired_cost", "reconfiguration_break_even", "exchange_rounds", "rotating_exchange"}
         public = {n for n, f in vars(cc).items() if callable(f) and not n.startswith("_") and f.__module__ == cc.__name__}
         registered = {spec.name.split(" (")[0] for spec in PRIMITIVES}
         self.assertEqual(public - skip, registered)

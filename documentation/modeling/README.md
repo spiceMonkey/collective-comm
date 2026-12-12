@@ -26,11 +26,14 @@ For a quick visual overview of the whole series, see the [overview slides](asset
     ▼                      ▼
   04_in_network_         05_contention_
   collectives.md          and_congestion.md
+
+    06_optical_circuit_switching.md      (after 02 and 03: circuits in place of a switch)
 ```
 
-**Branch structure.** Read `01_collective_algorithms.md` → `02_topology_mapping.md` → `03_hierarchical_topologies.md` first (topology: single-tier, then multi-tier). After that, two branches — independent in concept, though the worked $N = 512$ numbers in `05_contention_and_congestion.md` §5 re-run the ladders tabulated in `04_in_network_collectives.md` §3:
+**Branch structure.** Read `01_collective_algorithms.md` → `02_topology_mapping.md` → `03_hierarchical_topologies.md` first (topology: single-tier, then multi-tier). After that, three branches — the first two independent in concept, though the worked $N = 512$ numbers in `05_contention_and_congestion.md` §5 re-run the ladders tabulated in `04_in_network_collectives.md` §3:
 
 - `04_in_network_collectives.md` deepens SHARP / NVLS / Quantum SHARP — in-network reduction and switch multicast, on both star (`02_topology_mapping.md` §2) and fat-tree spine (`03_hierarchical_topologies.md` §1).
+- `06_optical_circuit_switching.md` stands beside the two: it needs `02_topology_mapping.md` and `03_hierarchical_topologies.md` only, and replaces the packet switch by circuits whose wiring is chosen per job or changed during a run.
 - `05_contention_and_congestion.md` re-runs the ideal-model ladders (formulas from `02_topology_mapping.md` and `03_hierarchical_topologies.md`, $N = 512$ tables from `04_in_network_collectives.md` §3) under realistic contention coefficients $\eta_\alpha, \eta_\beta$; per-tier $\eta$ profile for hierarchical fabrics.
 
 Read `04_in_network_collectives.md` for SHARP's $O(N) \to O(1)$ hop-count collapse; `05_contention_and_congestion.md` for how real-cluster contention changes ideal-model rankings.
@@ -45,6 +48,7 @@ Read `04_in_network_collectives.md` for SHARP's $O(N) \to O(1)$ hop-count collap
 | `03_hierarchical_topologies.md` | Multi-tier Clos / fat-tree (§1, including the NVL72 SuperPOD case study); composition rules (RS → sub-AR → AG; A2A outlier) (§2); INC and per-tier $\eta$ in hierarchies (§3); rail-optimized SuperPOD topology and k-ary fat-tree appendices | `02_topology_mapping.md` |
 | `04_in_network_collectives.md` | SHARP / NVLS / Quantum SHARP — in-network reduction (switch ALU), switch multicast, and a hypothetical HW A2A as distinct capabilities; how $n_\alpha$ collapses from $O(N)$ to $O(1)$ | `01_collective_algorithms.md`, `02_topology_mapping.md` §2, `03_hierarchical_topologies.md` §1 |
 | `05_contention_and_congestion.md` | Contention coefficients $\eta_\alpha, \eta_\beta$; single-tier and per-tier calibration (fat-tree oversubscription $s \to \eta_\beta \leq 1/s$); re-running $N = 512$ under realistic $\eta$ | `02_topology_mapping.md` §5, `03_hierarchical_topologies.md` §1, `04_in_network_collectives.md` §3 |
+| `06_optical_circuit_switching.md` | Optical circuit switches: the mirror mechanism and its two costs (port split, rewiring time); ring, torus, hypercube and mesh wirings on one port budget; direct exchange on a mesh; circuits as the outer tier of a hierarchy; rewiring at the job, event (attach or move) and step scales, with break-even reconfiguration times | `02_topology_mapping.md` §3–§4, `03_hierarchical_topologies.md` §2 |
 | `references.md` | Bibliography: primary sources by tag, tag → section map, verification notes and numerical caveats | None |
 
 ## Primitive → section map
@@ -75,6 +79,11 @@ Read `04_in_network_collectives.md` for SHARP's $O(N) \to O(1)$ hop-count collap
 | Fat-tree / Clos (leaf-spine, 3-tier) | `03_hierarchical_topologies.md` §1 |
 | Hierarchical AR (RS → sub-AR → AG) | `03_hierarchical_topologies.md` §2.1 |
 | In-network AR (SHARP / NVLS / INC) | `04_in_network_collectives.md` |
+| Two-way ring on circuits (RS / AG / AR) | `06_optical_circuit_switching.md` §2.2 |
+| Direct exchange on a circuit-switched mesh (all six collectives) | `06_optical_circuit_switching.md` §2.3 |
+| Rewired logarithmic schedules; rotating exchange | `06_optical_circuit_switching.md` §4 |
+| Which function prices which case (fixed wiring, rewiring) | `06_optical_circuit_switching.md` §4.7 |
+| Attach or move (reaching a block by rewiring) | `06_optical_circuit_switching.md` §3.3 |
 
 ## What's *not* here
 
@@ -84,6 +93,6 @@ Read `04_in_network_collectives.md` for SHARP's $O(N) \to O(1)$ hop-count collap
 
 ## For readers vs for practitioners
 
-- **Readers** who want intuition and visuals: `01_collective_algorithms.md` → `02_topology_mapping.md` → `03_hierarchical_topologies.md` → (`04_in_network_collectives.md` and `05_contention_and_congestion.md` by interest).
+- **Readers** who want intuition and visuals: `01_collective_algorithms.md` → `02_topology_mapping.md` → `03_hierarchical_topologies.md` → (`04_in_network_collectives.md`, `05_contention_and_congestion.md` and `06_optical_circuit_switching.md` by interest).
 - **Practitioners** who want to plug numbers into a cost formula: skim `00_summary.md` for the symbol table and per-algorithm $(n_\alpha, n_\beta)$, then jump to the cost summary in `02_topology_mapping.md` §5.1 (single-tier ideal) and `05_contention_and_congestion.md` §5 (realistic); the formulas are stated in-line and self-contained. For multi-tier fabrics, `03_hierarchical_topologies.md` §2 extends the single-tier formulas with the hierarchical composition rule.
 - **Reviewers / decision-makers** comparing architectures: start at `02_topology_mapping.md` §5.1 (ideal single-tier formulas) and `04_in_network_collectives.md` §3.1 (concrete N=512 ladder with INC), then `05_contention_and_congestion.md` §5 (realistic), and cross-check the margin-compression discussion in `05_contention_and_congestion.md` §5.3–§5.4. For composing INC across tiers in a hierarchy, `03_hierarchical_topologies.md` §3 covers SHARP at the inner / outer tier and per-tier $\eta$.

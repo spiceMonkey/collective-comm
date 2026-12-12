@@ -1055,7 +1055,7 @@ In the pure α-β model, A2A gains essentially nothing over star: NVSwitch-class
 **Limitations.**
 
 1. **Scalability wall at $O(N^2)$ wires.** Each added rank needs $N$ new links; total wire count grows quadratically. Practical limit is 8–16 ranks on any substrate; beyond that, switches win on wire-count economics.
-2. **No switch means no in-network primitive.** The $n_\alpha \to 2$ collapse via NVLS / SHARP is unavailable; switch-multicast-accelerated AG is unavailable. Full mesh is the "purest" α-β fabric in that sense — every cost reduces to the analytical formula with no hardware-side shortcut.
+2. **No switch means no in-network primitive.** The $n_\alpha \to 2$ collapse via NVLS / SHARP is unavailable; switch-multicast-accelerated AG is unavailable. Full mesh is the "purest" α-β fabric in that sense — every cost reduces to the analytical formula with no hardware-side shortcut. (`06_optical_circuit_switching.md` §2.3 prices the same wiring for endpoints that drive all their links at once instead of in serial slots; each collective then takes one or two steps, with the same bytes.)
 
 ### 4.2 $k$-D mesh
 

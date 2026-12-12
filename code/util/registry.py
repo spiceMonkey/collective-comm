@@ -244,6 +244,58 @@ PRIMITIVES: list[PrimitiveSpec] = [
         ),
         notes="inner RS → outer RS",
     ),
+
+    # --- Optical circuits ---------------------------------------------------
+    # ``a.bw`` is taken as the rank's whole budget. Two-way ring (§2.2): half of
+    # it toward each ring neighbour.
+    PrimitiveSpec(
+        "AR", "two_way_ring_all_reduce", "06_optical_circuit_switching.md §2.2",
+        lambda a: cc.two_way_ring_all_reduce(a.M, a.G, a.alpha, a.bw),
+        notes="ring wired on circuits and driven both ways, whole budget",
+    ),
+    PrimitiveSpec(
+        "AG", "two_way_ring_all_gather", "06_optical_circuit_switching.md §2.2",
+        lambda a: cc.two_way_ring_all_gather(a.M, a.G, a.alpha, a.bw),
+        notes="ring wired on circuits and driven both ways, whole budget",
+    ),
+    PrimitiveSpec(
+        "RS", "two_way_ring_reduce_scatter", "06_optical_circuit_switching.md §2.2",
+        lambda a: cc.two_way_ring_reduce_scatter(a.M, a.G, a.alpha, a.bw),
+        notes="ring wired on circuits and driven both ways, whole budget",
+    ),
+    # Direct exchange on a wired mesh (§2.3): the budget is spread evenly over
+    # the G − 1 peers (one transceiver group per peer), so a pair gets
+    # bw / (G − 1). A cross-section only: at the default G a rank would need 511 ports.
+    PrimitiveSpec(
+        "BC", "direct_exchange_broadcast", "06_optical_circuit_switching.md §2.3",
+        lambda a: cc.direct_exchange_broadcast(a.M, a.G, a.alpha, a.bw / max(a.G - 1, 1)),
+        notes="wired mesh, budget spread over G−1 peers",
+    ),
+    PrimitiveSpec(
+        "Reduce", "direct_exchange_reduce", "06_optical_circuit_switching.md §2.3",
+        lambda a: cc.direct_exchange_reduce(a.M, a.G, a.alpha, a.bw / max(a.G - 1, 1)),
+        notes="wired mesh, budget spread over G−1 peers",
+    ),
+    PrimitiveSpec(
+        "AR", "direct_exchange_all_reduce", "06_optical_circuit_switching.md §2.3",
+        lambda a: cc.direct_exchange_all_reduce(a.M, a.G, a.alpha, a.bw / max(a.G - 1, 1)),
+        notes="wired mesh, budget spread over G−1 peers",
+    ),
+    PrimitiveSpec(
+        "AG", "direct_exchange_all_gather", "06_optical_circuit_switching.md §2.3",
+        lambda a: cc.direct_exchange_all_gather(a.M, a.G, a.alpha, a.bw / max(a.G - 1, 1)),
+        notes="wired mesh, budget spread over G−1 peers",
+    ),
+    PrimitiveSpec(
+        "RS", "direct_exchange_reduce_scatter", "06_optical_circuit_switching.md §2.3",
+        lambda a: cc.direct_exchange_reduce_scatter(a.M, a.G, a.alpha, a.bw / max(a.G - 1, 1)),
+        notes="wired mesh, budget spread over G−1 peers",
+    ),
+    PrimitiveSpec(
+        "A2A", "direct_exchange_a2a", "06_optical_circuit_switching.md §2.3",
+        lambda a: cc.direct_exchange_a2a(a.M, a.G, a.alpha, a.bw / max(a.G - 1, 1)),
+        notes="wired mesh, budget spread over G−1 peers",
+    ),
 ]
 
 

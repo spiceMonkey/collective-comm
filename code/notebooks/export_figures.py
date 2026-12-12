@@ -2,7 +2,7 @@
 
     .venv/bin/python code/notebooks/export_figures.py
 
-Re-runs the code cells of notebooks 01-04 (the same code the notebooks show)
+Re-runs the code cells of notebooks 01-05 (the same code the notebooks show)
 with a non-interactive backend and writes each figure to
 ``documentation/modeling/assets/charts/``. Needs pandas and matplotlib, like
 the notebooks themselves. Re-run it after changing a cost function or a
@@ -42,6 +42,10 @@ FIGURES = {
         "hier_ar_phase_breakdown",
         "hier_ar_vs_outer_bw",
         "hier_ag_phase_order",
+    ],
+    "05_circuit_switching.ipynb": [
+        "ocs_cost_vs_reconfiguration_time",
+        "ocs_attach_break_even",
     ],
 }
 

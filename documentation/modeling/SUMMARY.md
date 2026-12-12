@@ -8,6 +8,7 @@
 - [Hierarchical Topologies (multi-tier)](./03_hierarchical_topologies.md)
 - [In-Network Collectives](./04_in_network_collectives.md)
 - [Contention & Congestion](./05_contention_and_congestion.md)
+- [Optical Circuit Switching](./06_optical_circuit_switching.md)
 
 ---
 

@@ -2,7 +2,7 @@
 
 collective_comm is a lightweight, first-principles analytical framework for the cost of collective communication in distributed AI clusters. It predicts how long an all-reduce, all-gather, reduce-scatter or all-to-all takes on a given fabric *before* you build or rent it — from the collective, the algorithm, the message size, the group size, and a per-hop latency and port bandwidth for each tier of the fabric.
 
-An α-β cost model (`t = n_α·α + n_β·M/BW`: hops on the critical path plus bytes through each port) extended with topology-aware schedules on torus and mesh fabrics, hierarchical scale-up + scale-out composition, in-network collectives, and per-fabric contention coefficients. Pure functions over plain numbers, standard library only. Designed as a **tutorial + cost-analysis toolkit** — not a runtime library.
+An α-β cost model (`t = n_α·α + n_β·M/BW`: hops on the critical path plus bytes through each port) extended with topology-aware schedules on torus and mesh fabrics, hierarchical scale-up + scale-out composition, in-network collectives, optical circuit switching, and per-fabric contention coefficients. Pure functions over plain numbers, standard library only. Designed as a **tutorial + cost-analysis toolkit** — not a runtime library.
 
 If you've ever wondered:
 - *Why does NCCL pick DBT for small messages but ring for large ones?*
@@ -16,7 +16,7 @@ This README is a navigation guide; the methodology is published as the [Collecti
 
 **Overview slides:** [`documentation/modeling/assets/overview_slides.pdf`](documentation/modeling/assets/overview_slides.pdf) — an introductory slide deck on what the model covers and what it leaves out: the two terms of every cost, the collectives it prices, ring and tree schedules, each fabric with its drawing and cost formulas, in-network collectives, contention, and two sweeps as examples of exploring a design choice. Also served with the book at <https://spicemonkey.github.io/collective-comm/assets/overview_slides.pdf>.
 
-**Tutorial:** [**Collective Communication Cost Modeling**](https://spicemonkey.github.io/collective-comm/) — a walkthrough from the topology-free α-β model of each collective algorithm, through topology mapping (star, torus, mesh) and hierarchical fabrics (fat-tree / Clos, scale-up pods in a scale-out network), to in-network collectives and contention, with a one-page cheatsheet of symbols and formulas.
+**Tutorial:** [**Collective Communication Cost Modeling**](https://spicemonkey.github.io/collective-comm/) — a walkthrough from the topology-free α-β model of each collective algorithm, through topology mapping (star, torus, mesh) and hierarchical fabrics (fat-tree / Clos, scale-up pods in a scale-out network), to in-network collectives, contention and optical circuit switching, with a one-page cheatsheet of symbols and formulas.
 
 ---
 
@@ -34,6 +34,7 @@ This README is a navigation guide; the methodology is published as the [Collecti
 | Full mesh | chiplet interposers, direct wiring | `02_topology_mapping.md` §4.1 | the star functions with α → α_link |
 | Bidirectional ring | pure-ring wiring (a 1-D torus) | `01_collective_algorithms.md` §7.1 | `ring_relay_a2a` |
 | Fat-tree / Clos | InfiniBand and Ethernet scale-out | `03_hierarchical_topologies.md` §1, App. B | per-tier (α, BW); oversubscription through `apply_eta` |
+| Optical circuit switch (wiring held, or rewired during a run) | Google Apollo / TPU v4, TopoOpt | `06_optical_circuit_switching.md` | `circuit_bw` with the ring / torus / logarithmic functions; `two_way_ring_*`; `direct_exchange_*`; `rewired_cost`, `rotating_exchange`, `reconfigurations_needed`, `reconfiguration_break_even`; `attach_time`, `attach_win_range_bytes`, `attach_break_even_bytes` |
 | Hierarchical: scale-up pods + scale-out Clos | NVL72 + InfiniBand SuperPOD, with pod-local or rail-optimized ToRs (the overview draws pod-local) | `03_hierarchical_topologies.md` §2–§3, App. A | `hierarchical_all_reduce*`, `hierarchical_all_gather*`, `hierarchical_reduce_scatter*` |
 
 **In-network collectives** (every primitive costs `2·α_switch` on one switch, `2k·α_switch` across `k` tiers)
@@ -78,6 +79,7 @@ collective-comm/
 │   ├── 03_hierarchical_topologies.md
 │   ├── 04_in_network_collectives.md
 │   ├── 05_contention_and_congestion.md
+│   ├── 06_optical_circuit_switching.md
 │   ├── references.md
 │   └── assets/               ← figures (SVG diagrams, charts/, social card) and overview_slides.pdf
 └── code/
@@ -90,6 +92,7 @@ collective-comm/
         ├── 02_group_topology_sweep.ipynb      ← G scaling; torus dimensionality
         ├── 03_eta_sensitivity.ipynb           ← realistic η contention; fat-tree oversub
         ├── 04_hierarchical_partitioning.ipynb ← two-tier composition; outer-group count L swept at N=512
+        ├── 05_circuit_switching.ipynb         ← optical circuits: fixed wirings; reconfiguration time swept
         └── export_figures.py                  ← re-exports the notebook charts used in the docs
 ```
 
@@ -106,6 +109,7 @@ The series under `documentation/modeling/` is the contract the code implements. 
 | `03_hierarchical_topologies.md` | Multi-tier Clos / fat-tree; hierarchical composition (RS → sub-AR → AG); INC and η per tier |
 | `04_in_network_collectives.md` | NVLS / SHARP / Tomahawk Ultra; switch-ALU + multicast |
 | `05_contention_and_congestion.md` | η_α, η_β coefficients; calibration profiles |
+| `06_optical_circuit_switching.md` | Optical circuit switches: port split, direct exchange, cost of rewiring |
 | `references.md` | Verified equations and primary sources |
 
 ---
