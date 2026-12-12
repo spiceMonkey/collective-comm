@@ -1590,6 +1590,18 @@ def exchange_rounds(G: int, ports: int) -> int:
     return -(-(G - 1) // ports) if (G % 2 == 0 or ports % 2 == 0) else -(-G // ports)
 
 
+def _short_round_circuits(G: int, ports: int, n_c: int) -> int:
+    """Circuits per pair in the one round of a rotating exchange that has
+    fewer partners than ports (1 when it has none to spare)."""
+    if n_c == 1:
+        left = G - 1                                   # the mesh: every peer in one round
+    elif G % 2 and ports % 2:
+        left = G - (n_c - 1) * ports                   # near-perfect matchings: G of them
+    else:
+        left = G - 1 - (n_c - 1) * ports               # perfect matchings, or rings
+    return ports // left
+
+
 def rotating_exchange(
     M: float,
     G: int,
@@ -1603,25 +1615,37 @@ def rotating_exchange(
     """Direct exchange with fewer ports than peers: rewire between rounds —
     ``06_optical_circuit_switching.md`` §4.4.
 
-        t = passes · [ n_c·( α_link + (M/G) / BW_pair ) + (n_c − 1)·t_R ]
+        t = passes · [ (n_c − 1)·( α_link + (M/G) / b )
+                       + α_link + (M/G) / (c·b)  +  (n_c − 1)·t_R ]
 
-    Each round a rank holds circuits to ``ports`` peers and exchanges one
-    ``M/G`` shard with each; the fabric is then rewired to the next set of
-    peers, ``n_c = exchange_rounds(G, ports)`` rounds in all. ``passes=1`` is
-    reduce-scatter, all-gather or all-to-all; ``passes=2`` is all-reduce
-    (the all-gather pass visits the configurations in reverse, so the turn
-    costs no rewiring). ``bw_Bps`` (= b) is the rate of one circuit;
-    ``BW_pair = ⌊ports/(G−1)⌋·b`` once every peer fits (``n_c = 1``, where this
-    equals the ``direct_exchange_*`` functions) and ``b`` otherwise. That is
-    one circuit per pair in every round, so the result is an upper bound
-    whenever a round has fewer partners than ports: such a round could put
-    several circuits on each pair (``G = 6`` on 4 ports: 4 partners, then 1
-    partner on 4 circuits). The rounds are synchronized, so no port can be
+    Each round a rank holds circuits to a set of peers and exchanges one
+    ``M/G`` shard with each; the fabric is then rewired to the next set,
+    ``n_c = exchange_rounds(G, ports)`` rounds in all, the fewest possible.
+    ``n_c − 1`` rounds are full: ``ports`` peers, one circuit each. The
+    remaining round holds the ``r`` peers left over, and its spare ports are
+    stacked, ``c = ⌊ports / r⌋`` circuits per pair, with
+
+        r = (G − 1) − (n_c − 1)·ports      even G or even ports, or a single round
+        r =  G      − (n_c − 1)·ports      odd G and odd ports, n_c ≥ 2
+
+    (in the odd case the rounds are made of matchings that each leave one
+    rank out, so a rank has ``r − 1`` or ``r`` peers in the short round, and
+    ``ports − 1`` or ``ports`` in a full one).
+
+    ``passes=1`` is reduce-scatter, all-gather or all-to-all; ``passes=2`` is
+    all-reduce (the all-gather pass visits the configurations in reverse, so
+    the turn costs no rewiring). ``bw_Bps`` (= b) is the rate of one circuit.
+    Once every peer fits (``n_c = 1``) the only round is the short one, ``r =
+    G − 1``, and this equals the ``direct_exchange_*`` functions at
+    ``⌊ports/(G−1)⌋·b``. The rounds are synchronized, so no port can be
     rewired ahead of its partner's and rewirings cannot be overlapped. The
     first configuration is taken as set before the exchange starts;
-    ``preconfigured=False`` charges one more ``t_R`` for it. The round count
-    is that of a switch able to join any two ranks (see §4.4 for a two-sided
-    switch with an odd port count).
+    ``preconfigured=False`` charges one more ``t_R`` for it.
+
+    Plans with more than ``n_c`` rounds (more circuits per pair, paid for in
+    rewirings) are not considered. The round count is that of a switch able
+    to join any two ranks (see §4.4 for a two-sided switch with an odd port
+    count).
     """
     if isinstance(passes, bool) or passes not in (1, 2):
         raise ValueError(f"passes must be 1 (RS, AG, A2A) or 2 (AR), got {passes!r}")
@@ -1631,8 +1655,13 @@ def rotating_exchange(
     _check_reconf(t_reconf_s)
     G = int(G)
     n_c = exchange_rounds(G, ports)
-    pair_bw = max(1, int(ports) // (G - 1)) * bw_Bps
-    total = passes * n_c * (alpha_s + (M / G) / pair_bw)
+    c = _short_round_circuits(G, int(ports), n_c)
+    full_round = alpha_s + (M / G) / bw_Bps
+    if c == 1:
+        total = passes * n_c * full_round
+    else:
+        short_round = alpha_s + (M / G) / (c * bw_Bps)
+        total = passes * ((n_c - 1) * full_round + short_round) if n_c > 1 else passes * short_round
     n_R = passes * (n_c - 1) + (0 if preconfigured else 1)
     return total + n_R * t_reconf_s if n_R else total
 

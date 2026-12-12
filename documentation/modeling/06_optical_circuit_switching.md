@@ -407,9 +407,22 @@ Every rank must meet $G - 1$ peers at $p$ per round, so at least $\lceil (G-1)/p
 
 $$n_{\mathrm{c}} = \left\lceil \frac{G-1}{p} \right\rceil \quad \left( \left\lceil \frac{G}{p} \right\rceil \text{ when } G \text{ and } p \text{ are both odd} \right)$$
 
-$$t = n_{\mathrm{c}} \left( \alpha_{\mathrm{link}} + \frac{M/G}{b} \right) + (n_{\mathrm{c}} - 1)\\,t_{\mathrm{R}}$$
+All but one of the rounds are full: $p$ peers, one circuit each. The remaining round holds the $r$ peers left over and stacks its spare ports, $c$ circuits on each pair:
 
-That is reduce-scatter, all-gather or all-to-all. All-reduce costs twice as much: its all-gather pass replays the rounds in reverse order, so the turn needs no rewiring. The BW term is $n_{\mathrm{c}}\\,p/G \cdot M/B$. When $p$ divides $G - 1$, and $G$ or $p$ is even, no port idles and this is $(G-1)/G \cdot M/B$, the mesh's; otherwise some ports idle and it is larger. The formula puts one circuit on each pair in every round, so it is an upper bound when a round has fewer partners than ports: six ranks on four ports can meet four partners in the first round and put all four circuits on the remaining one in the second. The rounds are synchronized, so no port can be rewired ahead of its partner's and there is nothing to overlap.
+$$r = (G - 1) - (n_{\mathrm{c}} - 1)\\,p \quad \left( G - (n_{\mathrm{c}} - 1)\\,p \text{ when } G \text{ and } p \text{ are both odd and } n_{\mathrm{c}} \ge 2 \right), \qquad c = \left\lfloor \frac{p}{r} \right\rfloor$$
+
+In the odd case the rounds are made of the $G$ matchings that each leave one rank out, so $r$ counts matchings: a rank that sits out of one has one peer fewer and one idle port in that round, full or short. With a single round ($p \ge G - 1$) there is nothing to sit out of and $r = G - 1$ whatever the parity.
+
+$$t = (n_{\mathrm{c}} - 1) \left( \alpha_{\mathrm{link}} + \frac{M/G}{b} \right) + \alpha_{\mathrm{link}} + \frac{M/G}{c\\,b} + (n_{\mathrm{c}} - 1)\\,t_{\mathrm{R}}$$
+
+```
+   G = 6, p = 4: two rounds (the five matchings drawn above, four and one)
+
+   round 1   four peers, one circuit each      matchings 1 to 4       α + (M/6)/b
+   round 2   the last peer on all four ports   matching 5, c = 4      α + (M/6)/(4b)
+```
+
+That is reduce-scatter, all-gather or all-to-all. All-reduce costs twice as much: its all-gather pass replays the rounds in reverse order, so the turn needs no rewiring. The BW term is $(n_{\mathrm{c}} - 1 + 1/c)\\,p/G \cdot M/B$. When $r$ divides $p$, and $G$ or $p$ is even, no port idles and this is $(G-1)/G \cdot M/B$, the mesh's; otherwise some ports idle and it is larger. In the worked case of §4.6 seven peers are left for eight ports, so $c = 1$ and one port idles in the last round. With $p \ge G - 1$ the only round is the short one and the result is the mesh of §2.3. The plan uses the fewest rounds; plans with more rounds, which buy circuits per pair with rewirings, are not considered. The rounds are synchronized, so no port can be rewired ahead of its partner's and there is nothing to overlap.
 
 The round counts are those of a switch that can join any two ranks. On a two-sided switch (§1.3) the rounds with an odd $p$ cannot always be built; the single-port schedule drawn above needs every rank to reach both sides, for instance with two ports of which one is lit in each round.
 
@@ -508,7 +521,7 @@ The job-scale payback of §3.2 is one division of $t_{\mathrm{R}}$ by the differ
 7. **Group sizes that are not a power of two.** The hypercube wiring and the counts of §4.2 keep $\lceil \log_2 G \rceil$ steps for such a group, as the closed forms of `01_collective_algorithms.md` Appendix B do, and the overlapped schedule is not defined for it. The wiring of a group whose size does not fit the cube edge of a torus of cubes is not modelled either.
 8. **Failures, spare ports and twisted wraparound links**, beyond what `02_topology_mapping.md` §3.4 says about the twisted torus.
 9. **Which pairs a layout can join.** The formulas assume that any two ranks of the group can be joined, with an even $p$ split over the two sides of a two-sided switch (§1.3). Odd port counts, ranks on different switches and the cabling of a real machine restrict the wirings further.
-10. **The fastest schedule for each wiring.** The costs are those of the schedules named, which are not always the best possible. The torus rows run each dimension one way (§2.2); the hypercube and $4 \times 4 \times 4$ rows of §2.6 leave spare ports dark where they could double some partners; `bruck_a2a` uses each two-way circuit in one direction per step; the rotating exchange keeps one circuit per pair in a round that has ports to spare (§4.4); and on a mesh a one-step exchange of whole vectors beats the two-step forms at small payloads (§2.3), as a full-vector schedule does on the two-way ring (§2.2).
+10. **The fastest schedule for each wiring.** The costs are those of the schedules named, which are not always the best possible. The torus rows run each dimension one way (§2.2); the hypercube and $4 \times 4 \times 4$ rows of §2.6 leave spare ports dark where they could double some partners; `bruck_a2a` uses each two-way circuit in one direction per step; the rotating exchange uses the fewest rounds and does not trade more rounds for more circuits per pair (§4.4); and on a mesh a one-step exchange of whole vectors beats the two-step forms at small payloads (§2.3), as a full-vector schedule does on the two-way ring (§2.2).
 
 ---
 

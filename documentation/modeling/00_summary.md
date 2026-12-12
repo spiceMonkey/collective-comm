@@ -203,7 +203,7 @@ Fixed wiring is the case $n_{\mathrm{R}} = 0$ of the same cost. The functions fo
 | Mesh, scatter then exchange ($G \ge 3$) | BC / Reduce | $2$ | $2\\,(M/G)/\mathrm{BW}\_{\mathrm{pair}}$ raw / $(M/(G-1))/\mathrm{BW}\_{\mathrm{pair}}$ pipelined | 0 | `06_optical_circuit_switching.md` §2.3 |
 | Stacked, window $w = \lfloor p/k \rfloor$ | AG / RS (rec. doubling / halving) | $s$ | $(G-1)/G \cdot M/(k\\,b)$ | $\lceil s/w \rceil - 1$ | `06_optical_circuit_switching.md` §4.2 |
 | Stacked, window $w$ | AR (Rabenseifner) | $2s$ | $2(G-1)/G \cdot M/(k\\,b)$ | $2(\lceil s/w \rceil - 1)$ | `06_optical_circuit_switching.md` §4.2 |
-| Rotating exchange, $n_{\mathrm{c}} = \lceil (G-1)/p \rceil$ rounds ($\lceil G/p \rceil$ when $G$ and $p$ are both odd) | RS / AG / A2A (AR: twice) | $n_{\mathrm{c}}$ | $n_{\mathrm{c}}\\,(M/G)/b$ | $n_{\mathrm{c}} - 1$ | `06_optical_circuit_switching.md` §4.4 |
+| Rotating exchange, $n_{\mathrm{c}} = \lceil (G-1)/p \rceil$ rounds ($\lceil G/p \rceil$ when $G$ and $p$ are both odd) | RS / AG / A2A (AR: twice) | $n_{\mathrm{c}}$ | $(n_{\mathrm{c}} - 1 + 1/c)\\,(M/G)/b$, with $c = \lfloor p/r \rfloor$ circuits per pair in the one short round, $r = (G-1) - (n_{\mathrm{c}}-1)\\,p$ ($G - (n_{\mathrm{c}}-1)\\,p$ when $G$ and $p$ are both odd and $n_{\mathrm{c}} \ge 2$) | $n_{\mathrm{c}} - 1$ | `06_optical_circuit_switching.md` §4.4 |
 
 **Outer tier of a hierarchy:** $\mathrm{BW}\_{\mathrm{outer}} = \min(\mathrm{BW}\_{\mathrm{nic}},\\; u \lfloor U/w \rfloor b \cdot L/N)$ for $U$ uplinks per block wired to $w$ partner blocks, $u$ of them driven per step (`06_optical_circuit_switching.md` §2.5).
 

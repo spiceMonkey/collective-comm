@@ -572,18 +572,28 @@ class CircuitSwitching(Close):
                                  (512, 8): 64, (2, 1): 1, (1, 4): 0}.items():
             self.assertEqual(cc.exchange_rounds(g, ports), want, (g, ports))
         M, alpha, b, t_r = 16.0e6, 2.0e-6, 100.0e9, 1.0e-5
-        for g, ports in ((8, 2), (9, 4), (512, 8), (64, 6)):
-            n_c = cc.exchange_rounds(g, ports)
-            one = n_c * (alpha + M / g / b) + (n_c - 1) * t_r
+        # (G, ports) -> rounds and circuits per pair in the short round, written out: 8 on 2 ports is three
+        # rounds of two peers and one round with the last peer on both ports; 64 on 6 is ten rounds of six and
+        # one of three peers on two circuits each; 9 on 4 and 512 on 8 have no port to spare in the last round
+        for (g, ports), (n_c, c) in {(8, 2): (4, 2), (9, 4): (2, 1), (512, 8): (64, 1), (64, 6): (11, 2)}.items():
+            self.assertEqual(cc.exchange_rounds(g, ports), n_c)
+            one = (n_c - 1) * (alpha + M / g / b) + alpha + M / g / (c * b) + (n_c - 1) * t_r
             self.close(cc.rotating_exchange(M, g, alpha, b, ports, t_r), one)
             self.close(cc.rotating_exchange(M, g, alpha, b, ports, t_r, passes=2), 2 * one)
             self.close(cc.rotating_exchange(M, g, alpha, b, ports, t_r, preconfigured=False), one + t_r)
             self.close(cc.rotating_exchange(M, g, alpha, b, ports, t_r, passes=2, preconfigured=False), 2 * one + t_r)
-        # written out: G = 7 on 3 ports is three rounds, with idle ports, so the BW term is 9/7 and not 6/7 of M/b·(1/3)
-        self.close(cc.rotating_exchange(M, 7, alpha, b, 3, t_r), 3 * (alpha + M / 7 / b) + 2 * t_r)
+        # written out: G = 7 on 3 ports is seven matchings of three pairs. Two rounds hold three matchings each
+        # (a rank idles one port when it sits out); the third holds the last matching on three circuits per pair
+        self.close(cc.rotating_exchange(M, 7, alpha, b, 3, t_r),
+                   2 * (alpha + M / 7 / b) + alpha + M / 7 / (3 * b) + 2 * t_r)
+        # six ranks on four ports: four peers, then the last peer on all four ports. 2 + 26.67 + 2 + 6.67 + 1 μs
+        self.close(cc.rotating_exchange(M, 6, alpha, b, 4, 1.0e-6), (115.0 / 3) * 1.0e-6)
+        # the worked case of §4.6 has seven peers left for eight ports, so nothing stacks
+        self.close(cc.rotating_exchange(M, 64, alpha, b, 8, t_r), 8 * (alpha + M / 64 / b) + 7 * t_r)
         self.close(cc.rotating_exchange(M, 64, alpha, b, 8, t_r, passes=2), 16 * (alpha + M / 64 / b) + 14 * t_r)
         # enough ports for every peer: the wired mesh of §2.3, whatever t_R is
-        for g, ports in ((8, 7), (8, 14), (8, 20), (3, 2)):
+        # ... also for an odd group on an odd number of ports, where the single round is still G − 1 peers
+        for g, ports in ((8, 7), (8, 14), (8, 20), (3, 2), (3, 5), (5, 9), (9, 17), (3, 3), (7, 7)):
             pair_bw = cc.circuit_bw(ports, b, wired=g - 1)
             self.close(cc.rotating_exchange(M, g, alpha, b, ports, 5.0), cc.direct_exchange_a2a(M, g, alpha, pair_bw))
             self.close(cc.rotating_exchange(M, g, alpha, b, ports, 5.0, passes=2),
@@ -759,6 +769,49 @@ class CircuitSwitching(Close):
             cc.rotating_exchange(M, 64, alpha, b, 8, t_r, True)
         with self.assertRaises(ValueError):
             cc.reconfigurations_needed("bruck_a2a", 64, True)
+
+    def test_rotating_exchange_rounds_can_be_built(self):
+        """Build the rounds pair by pair and check ports, coverage and the cost of the plan."""
+
+        def units(g, ports):
+            if g % 2 == 0:                                    # round-robin: G − 1 perfect matchings
+                return [[(g - 1, r)] + [((r + i) % (g - 1), (r - i) % (g - 1)) for i in range(1, g // 2)]
+                        for r in range(g - 1)], ports
+            if ports % 2:                                     # G matchings, each missing one rank
+                return [[((r + i) % g, (r - i) % g) for i in range(1, (g - 1) // 2 + 1)] for r in range(g)], ports
+            n, out = g - 1, []                                # (G − 1)/2 rings through every rank (Walecki)
+            for r in range(n // 2):
+                zig = [r]
+                for i in range(1, n // 2 + 1):
+                    zig += [(r + i) % n, (r - i) % n]
+                path = [n] + zig[:n]
+                out.append([(path[i], path[(i + 1) % g]) for i in range(g)])
+            return out, ports // 2
+
+        M, b = 1.0, 1.0
+        for g in range(3, 34):
+            for ports in range(1, g - 1):
+                parts, per = units(g, ports)
+                rounds = [sum(parts[i:i + per], []) for i in range(0, len(parts), per)]
+                self.assertEqual(len(rounds), cc.exchange_rounds(g, ports), (g, ports))
+                seen, units_of_time = set(), 0.0
+                for edges in rounds:
+                    degree = [0] * g
+                    for x, y in edges:
+                        pair = (min(x, y), max(x, y))
+                        self.assertNotIn(pair, seen)
+                        seen.add(pair)
+                        degree[x] += 1
+                        degree[y] += 1
+                    circuits = ports // max(degree)           # stack what the busiest rank can hold
+                    self.assertGreaterEqual(circuits, 1)
+                    units_of_time += 1.0 / circuits
+                self.assertEqual(len(seen), g * (g - 1) // 2, (g, ports))
+                self.close(cc.rotating_exchange(M, g, 0.0, b, ports, 0.0), units_of_time * M / g / b, (g, ports))
+                # never slower than one circuit per pair in every round, never faster than the mesh on these ports
+                self.assertLessEqual(cc.rotating_exchange(M, g, 0.0, b, ports, 0.0), len(rounds) * M / g / b * (1 + 1e-12))
+                self.assertGreaterEqual(cc.rotating_exchange(M, g, 0.0, b, ports, 0.0) * (1 + 1e-12),
+                                        (g - 1) / g * M / (ports * b))
 
     def test_rotating_exchange_written_out(self):
         M, alpha, b, t_r = 16.0e6, 2.0e-6, 100.0e9, 1.0e-5
