@@ -37,7 +37,8 @@ A one-page reference for the symbols, primitives, and canonical α-β cost formu
 | $k$ | torus / mesh dimensionality (number of dims); also the number of switch tiers an INC operation crosses, and the port count of the switches in a $k$-ary fat-tree | `02_topology_mapping.md` §3; `04_in_network_collectives.md` §2.2; `03_hierarchical_topologies.md` App. B |
 | $\alpha_{\mathrm{switch}}$ | switch cut-through latency (~100–400 ns, an estimate; the $N = 512$ worked numbers charge each INC hop the full $\alpha = 0.5\\,\mu$s) | `04_in_network_collectives.md` §1.1 |
 | $s$ | fat-tree / Clos oversubscription ratio at a tier boundary ($s \geq 1$) | `03_hierarchical_topologies.md` §1 |
-| $L$ | outer-tier rank count in a 2-tier hierarchy ($N = L \cdot N_{\mathrm{inner}}$); also the sequential-step depth of a pipelined schedule | `03_hierarchical_topologies.md` §2.1; `01_collective_algorithms.md` App. C.3 |
+| $R$ | outer-tier rank count in a 2-tier hierarchy ($N = R \cdot N_{\mathrm{inner}}$) | `03_hierarchical_topologies.md` §2.1 |
+| $L$ | sequential-step depth of a pipelined schedule | `01_collective_algorithms.md` App. C.3 |
 | $\eta_\alpha \geq 1$ | realistic α-side contention coefficient (inflation factor) | `05_contention_and_congestion.md` §4 |
 | $\eta_\beta \in (0, 1]$ | realistic BW-side contention coefficient (utilization factor) | `05_contention_and_congestion.md` §4 |
 | algbw | algorithm bandwidth: $M / t$ (per-call effective rate) | `01_collective_algorithms.md` App. D |
@@ -130,21 +131,21 @@ Bisection: torus $\mathrm{BW}\_{\mathrm{bisect}} = (2N/d_{\max}) \cdot \mathrm{B
 
 ## 6. Hierarchical composition
 
-Multi-tier Clos / fat-tree. Two-tier AR with $L$ outer ranks each containing $N/L$ inner ranks decomposes as **inner RS → outer sub-AR → inner AG**:
+Multi-tier Clos / fat-tree. Two-tier AR with $R$ outer ranks each containing $N/R$ inner ranks decomposes as **inner RS → outer sub-AR → inner AG**:
 
-$$t_{\mathrm{AR}}^{\mathrm{hier}} \\;=\\; t_{\mathrm{RS,inner}}(M) \\;+\\; t_{\mathrm{AR,outer}}\\!\left(\tfrac{M\\,L}{N}\right) \\;+\\; t_{\mathrm{AG,inner}}(M)$$
+$$t_{\mathrm{AR}}^{\mathrm{hier}} \\;=\\; t_{\mathrm{RS,inner}}(M) \\;+\\; t_{\mathrm{AR,outer}}\\!\left(\tfrac{M\\,R}{N}\right) \\;+\\; t_{\mathrm{AG,inner}}(M)$$
 
-The middle phase ships the *telescoped* payload $ML/N$ — which is why hierarchical AR scales: the costliest tier (typically outer) carries less data.
+The middle phase ships the *telescoped* payload $MR/N$ — which is why hierarchical AR scales: the costliest tier (typically outer) carries less data.
 
 **Oversubscription at a tier boundary** multiplies by $s$ the BW term of the traffic that crosses that boundary (equivalent to $\eta_\beta = 1/s$ on cross-tier traffic); traffic that stays below the boundary — same-leaf traffic — is unaffected. For an outer sub-AR whose traffic all crosses the oversubscribed boundary:
 
-$$t_{\mathrm{BW,outer}} \\;=\\; n_\beta^{\mathrm{outer}} \cdot s \cdot \frac{M\\,L/N}{\mathrm{BW}\_{\mathrm{outer}}}$$
+$$t_{\mathrm{BW,outer}} \\;=\\; n_\beta^{\mathrm{outer}} \cdot s \cdot \frac{M\\,R/N}{\mathrm{BW}\_{\mathrm{outer}}}$$
 
-with $n_\beta^{\mathrm{outer}}$ the outer sub-AR's own coefficient ($2(L-1)/L$ for a ring).
+with $n_\beta^{\mathrm{outer}}$ the outer sub-AR's own coefficient ($2(R-1)/R$ for a ring).
 
-**AG and RS are the two halves of AR:** $\mathrm{RS} \equiv$ inner RS → outer RS and $\mathrm{AG} \equiv$ outer AG → inner AG. In both, the outer tier ships only the telescoped $ML/N$, and each costs half of the hierarchical AR.
+**AG and RS are the two halves of AR:** $\mathrm{RS} \equiv$ inner RS → outer RS and $\mathrm{AG} \equiv$ outer AG → inner AG. In both, the outer tier ships only the telescoped $MR/N$, and each costs half of the hierarchical AR.
 
-A2A is the outlier: it cannot telescope — each rank still ships its full $(N-1)/N \cdot M$ bytes, of which $(1 - 1/L) \cdot M$ cross the tier boundary at the outer tier's rate. See `03_hierarchical_topologies.md` §2.2.
+A2A is the outlier: it cannot telescope — each rank still ships its full $(N-1)/N \cdot M$ bytes, of which $(1 - 1/R) \cdot M$ cross the tier boundary at the outer tier's rate. See `03_hierarchical_topologies.md` §2.2.
 
 ---
 
@@ -205,7 +206,7 @@ Fixed wiring is the case $n_{\mathrm{R}} = 0$ of the same cost. The functions fo
 | Stacked, window $w$ | AR (Rabenseifner) | $2s$ | $2(G-1)/G \cdot M/(k\\,b)$ | $2(\lceil s/w \rceil - 1)$ | `06_optical_circuit_switching.md` §4.2 |
 | Rotating exchange, $n_{\mathrm{c}} = \lceil (G-1)/p \rceil$ rounds ($\lceil G/p \rceil$ when $G$ and $p$ are both odd) | RS / AG / A2A (AR: twice) | $n_{\mathrm{c}}$ | $(n_{\mathrm{c}} - 1 + 1/c)\\,(M/G)/b$, with $c = \lfloor p/r \rfloor$ circuits per pair in the one short round, $r = (G-1) - (n_{\mathrm{c}}-1)\\,p$ ($G - (n_{\mathrm{c}}-1)\\,p$ when $G$ and $p$ are both odd and $n_{\mathrm{c}} \ge 2$) | $n_{\mathrm{c}} - 1$ | `06_optical_circuit_switching.md` §4.4 |
 
-**Outer tier of a hierarchy:** $\mathrm{BW}\_{\mathrm{outer}} = \min(\mathrm{BW}\_{\mathrm{nic}},\\; u \lfloor U/w \rfloor b \cdot L/N)$ for $U$ uplinks per block wired to $w$ partner blocks, $u$ of them driven per step (`06_optical_circuit_switching.md` §2.5).
+**Outer tier of a hierarchy:** $\mathrm{BW}\_{\mathrm{outer}} = \min(\mathrm{BW}\_{\mathrm{nic}},\\; u \lfloor U/w \rfloor b \cdot R/N)$ for $U$ uplinks per block wired to $w$ partner blocks, $u$ of them driven per step (`06_optical_circuit_switching.md` §2.5).
 
 **Attach or move** a block of $S$ bytes, of which a share $f$ still crosses after attaching (`06_optical_circuit_switching.md` §3.3):
 

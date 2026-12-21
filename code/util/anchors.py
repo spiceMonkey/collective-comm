@@ -28,7 +28,7 @@ class Anchors:
     # values are 03_hierarchical_topologies.md §1.2's α_leaf ≈ 2 μs (α_spine is
     # ≈ 8 μs) and one 800 Gb/s XDR NIC — parameter values for the N = 512
     # sweeps, not a claim about which pods share a leaf switch.
-    L: int = 8                  # outer groups
+    R: int = 8                  # outer groups
     alpha_inner: float = 0.5e-6
     bw_inner: float = 900e9
     alpha_outer: float = 2.0e-6
@@ -49,7 +49,7 @@ class Anchors:
     def validate(self) -> None:
         """Raise ``ValueError`` if the fields do not describe one operating point.
 
-        ``dims`` must multiply out to ``G`` and ``L`` must divide ``n_hier``, so
+        ``dims`` must multiply out to ``G`` and ``R`` must divide ``n_hier``, so
         change them together with ``G`` (``Anchors(G=64, dims=(4, 4, 4))``).
         ``run_all`` calls this again, which covers fields changed after
         construction.
@@ -59,8 +59,8 @@ class Anchors:
             ranks *= d
         if ranks != self.G:
             raise ValueError(f"dims={self.dims} describe {ranks} ranks but G={self.G}; change them together")
-        if self.L < 1 or self.n_hier % self.L != 0:
-            raise ValueError(f"L={self.L} must divide the hierarchical rank count {self.n_hier}")
+        if self.R < 1 or self.n_hier % self.R != 0:
+            raise ValueError(f"R={self.R} must divide the hierarchical rank count {self.n_hier}")
 
 
 # Contention profiles from 05_contention_and_congestion.md §4.1.

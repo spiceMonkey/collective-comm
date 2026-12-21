@@ -143,9 +143,9 @@ class AllToAll(Case):
 
 
 class Hierarchical(Case):
-    """03_hierarchical_topologies.md §2.1 case study: N=144, L=2, NVL72 + IB."""
+    """03_hierarchical_topologies.md §2.1 case study: N=144, R=2, NVL72 + IB."""
 
-    ARGS = dict(M=16e6, N=144, L=2, alpha_inner=0.5e-6, bw_inner=900e9,
+    ARGS = dict(M=16e6, N=144, R=2, alpha_inner=0.5e-6, bw_inner=900e9,
                 alpha_outer=2e-6, bw_outer=100e9)
 
     def test_ar_case_study(self):
@@ -158,21 +158,21 @@ class Hierarchical(Case):
 
     def test_closed_form(self):
         a = self.ARGS
-        n, l, m = a["N"], a["L"], a["M"]
-        alpha = (n // l - 1) * a["alpha_inner"] + (l - 1) * a["alpha_outer"]
-        bw = (n - l) / n * m / a["bw_inner"] + (l - 1) / n * m / a["bw_outer"]
+        n, r, m = a["N"], a["R"], a["M"]
+        alpha = (n // r - 1) * a["alpha_inner"] + (r - 1) * a["alpha_outer"]
+        bw = (n - r) / n * m / a["bw_inner"] + (r - 1) / n * m / a["bw_outer"]
         self.near(cc.hierarchical_all_gather_ring_ring(**a), alpha + bw)
 
     def test_degenerate_and_invalid(self):
         flat = cc.ring_all_reduce(M, 512, ALPHA, BW)
         self.assertEqual(cc.hierarchical_all_reduce_ring_ring(M, 512, 1, ALPHA, BW, 2e-6, 100e9), flat)
-        for bad_l in (7, 0, 1024):
+        for bad_r in (7, 0, 1024):
             with self.assertRaises(ValueError):
-                cc.hierarchical_all_reduce_ring_ring(M, 512, bad_l, ALPHA, BW, 2e-6, 100e9)
+                cc.hierarchical_all_reduce_ring_ring(M, 512, bad_r, ALPHA, BW, 2e-6, 100e9)
             with self.assertRaises(ValueError):
-                cc.hierarchical_all_gather_ring_ring(M, 512, bad_l, ALPHA, BW, 2e-6, 100e9)
+                cc.hierarchical_all_gather_ring_ring(M, 512, bad_r, ALPHA, BW, 2e-6, 100e9)
             with self.assertRaises(ValueError):
-                cc.hierarchical_reduce_scatter_ring_ring(M, 512, bad_l, ALPHA, BW, 2e-6, 100e9)
+                cc.hierarchical_reduce_scatter_ring_ring(M, 512, bad_r, ALPHA, BW, 2e-6, 100e9)
 
 
 class Contention(Case):
@@ -234,7 +234,7 @@ class Guards(Case):
         self.assertTrue(all(r["t_us"] > 0 for r in rows))
         self.assertEqual(len({r["name"] for r in rows}), len(rows))
         # a group of one: every row still evaluates (rows that take a group size give zero)
-        alone = run_all(Anchors(G=1, dims=(1,), L=1))
+        alone = run_all(Anchors(G=1, dims=(1,), R=1))
         self.assertEqual(len(alone), len(rows))
         self.assertTrue(all(0 <= r["t_us"] < float("inf") for r in alone))
         self.assertTrue(all(r["t_us"] == 0 for r in alone if "direct_exchange" in r["name"] or "ring" in r["name"]))

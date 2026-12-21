@@ -940,8 +940,8 @@ class Registry(Close):
         a = Anchors()
         rows = {r["name"]: r["t_us"] for r in run_all(a)}
         self.assertEqual(len(rows), len(PRIMITIVES), "row names must be unique")
-        hier = (a.n_hier // a.L - 1) * a.alpha_inner + (a.L - 1) * a.alpha_outer \
-            + (a.n_hier - a.L) / a.n_hier * a.M / a.bw_inner + (a.L - 1) / a.n_hier * a.M / a.bw_outer
+        hier = (a.n_hier // a.R - 1) * a.alpha_inner + (a.R - 1) * a.alpha_outer \
+            + (a.n_hier - a.R) / a.n_hier * a.M / a.bw_inner + (a.R - 1) / a.n_hier * a.M / a.bw_outer
         want = {name: n_alpha * a.alpha + n_beta * a.M / a.bw for name, (n_alpha, n_beta) in self.ROWS.items()}
         want.update({"hierarchical_all_reduce_ring_ring": 2 * hier, "hierarchical_all_gather_ring_ring": hier,
                      "hierarchical_reduce_scatter_ring_ring": hier})
@@ -963,7 +963,7 @@ class Registry(Close):
     def test_anchor_defaults(self):
         a = Anchors()
         self.assertEqual((a.M, a.G, a.alpha, a.bw, a.dims), (16e6, 512, 0.5e-6, 900e9, (8, 8, 8)))
-        self.assertEqual((a.L, a.N_hier, a.n_hier, a.alpha_inner, a.bw_inner, a.alpha_outer, a.bw_outer),
+        self.assertEqual((a.R, a.N_hier, a.n_hier, a.alpha_inner, a.bw_inner, a.alpha_outer, a.bw_outer),
                          (8, 0, 512, 0.5e-6, 900e9, 2.0e-6, 100e9))
         self.assertEqual(to_us(1.5e-6), 1.5)
         self.assertEqual(ETA_PROFILES["ideal"], (1.00, 1.00))
@@ -971,11 +971,11 @@ class Registry(Close):
     def test_anchor_overrides_stay_consistent(self):
         self.assertEqual(Anchors(G=64, dims=(4, 4, 4)).n_hier, 64)
         self.assertEqual(dataclasses.replace(Anchors(), G=64, dims=(4, 4, 4)).n_hier, 64)
-        self.assertEqual(Anchors(N_hier=144, L=2).n_hier, 144)
+        self.assertEqual(Anchors(N_hier=144, R=2).n_hier, 144)
         with self.assertRaises(ValueError):
             Anchors(G=64)                      # dims still describe 512 ranks
         with self.assertRaises(ValueError):
-            Anchors(G=100, dims=(10, 10))      # L = 8 does not divide 100
+            Anchors(G=100, dims=(10, 10))      # R = 8 does not divide 100
         with self.assertRaises(ValueError):
             dataclasses.replace(Anchors(), G=100, dims=(10, 10))
         a = Anchors()

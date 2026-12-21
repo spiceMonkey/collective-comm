@@ -218,7 +218,7 @@ PRIMITIVES: list[PrimitiveSpec] = [
         "Hierarchical", "hierarchical_all_reduce_ring_ring",
         "03_hierarchical_topologies.md §2.1",
         lambda a: cc.hierarchical_all_reduce_ring_ring(
-            a.M, a.n_hier, a.L,
+            a.M, a.n_hier, a.R,
             a.alpha_inner, a.bw_inner,
             a.alpha_outer, a.bw_outer,
         ),
@@ -228,7 +228,7 @@ PRIMITIVES: list[PrimitiveSpec] = [
         "Hierarchical", "hierarchical_all_gather_ring_ring",
         "03_hierarchical_topologies.md §2.1",
         lambda a: cc.hierarchical_all_gather_ring_ring(
-            a.M, a.n_hier, a.L,
+            a.M, a.n_hier, a.R,
             a.alpha_inner, a.bw_inner,
             a.alpha_outer, a.bw_outer,
         ),
@@ -238,7 +238,7 @@ PRIMITIVES: list[PrimitiveSpec] = [
         "Hierarchical", "hierarchical_reduce_scatter_ring_ring",
         "03_hierarchical_topologies.md §2.1",
         lambda a: cc.hierarchical_reduce_scatter_ring_ring(
-            a.M, a.n_hier, a.L,
+            a.M, a.n_hier, a.R,
             a.alpha_inner, a.bw_inner,
             a.alpha_outer, a.bw_outer,
         ),

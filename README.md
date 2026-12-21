@@ -91,7 +91,7 @@ collective-comm/
         ├── 01_payload_sweep.ipynb             ← M from 1 KB → 1 GB; α/BW regime crossover
         ├── 02_group_topology_sweep.ipynb      ← G scaling; torus dimensionality
         ├── 03_eta_sensitivity.ipynb           ← realistic η contention; fat-tree oversub
-        ├── 04_hierarchical_partitioning.ipynb ← two-tier composition; outer-group count L swept at N=512
+        ├── 04_hierarchical_partitioning.ipynb ← two-tier composition; outer-group count R swept at N=512
         ├── 05_circuit_switching.ipynb         ← optical circuits: fixed wirings; reconfiguration time swept
         └── export_figures.py                  ← re-exports the notebook charts used in the docs
 ```
@@ -169,20 +169,20 @@ print(f"INC AR (realistic): {inc_all_reduce(M, alpha_eff, bw_eff) * 1e6:.1f} μs
 
 ### 3. Hierarchical AR for an NVL72 + IB cluster
 
-For 288 GPUs split as **4 racks × 72 GPUs/rack** (`L=4`, inner = NVLink, outer = IB; four NVL72s can share one leaf switch per rail):
+For 288 GPUs split as **4 racks × 72 GPUs/rack** (`R=4`, inner = NVLink, outer = IB; four NVL72s can share one leaf switch per rail):
 
 ```python
 from core.collective_cost import hierarchical_all_reduce_ring_ring
 
 t = hierarchical_all_reduce_ring_ring(
-    M=16e6, N=288, L=4,                  # 4 outer groups, 72 inner each
+    M=16e6, N=288, R=4,                  # 4 outer groups, 72 inner each
     alpha_inner=0.5e-6, bw_inner=900e9,  # NVLink-class
     alpha_outer=2.0e-6, bw_outer=100e9,  # 800 Gb/s XDR InfiniBand, same-leaf path
 )
 print(f"hierarchical AR: {t * 1e6:.1f} μs")  # 121.4
 ```
 
-The outer sub-AR ships only the *telescoped* payload `M·L/N` — see `documentation/modeling/03_hierarchical_topologies.md` §2.1 for the derivation.
+The outer sub-AR ships only the *telescoped* payload `M·R/N` — see `documentation/modeling/03_hierarchical_topologies.md` §2.1 for the derivation.
 
 ### 4. Enumerate every primitive with the registry
 
@@ -194,7 +194,7 @@ for row in run_all(a):
     print(f"{row['name']:42s} {row['t_us']:9.2f} μs")
 ```
 
-Each `Anchors()` field (M, G, alpha, bw, dims, L, alpha_inner, bw_inner, ...) is overridable, but the fields describe one operating point: when you change `G`, change `dims` (its product must equal `G`) and `L` (it must divide the hierarchical rank count, which is `G` unless `N_hier` is set) with it — for example `Anchors(G=64, dims=(4, 4, 4))`. Pass the modified anchor back into `run_all` to re-evaluate every primitive.
+Each `Anchors()` field (M, G, alpha, bw, dims, R, alpha_inner, bw_inner, ...) is overridable, but the fields describe one operating point: when you change `G`, change `dims` (its product must equal `G`) and `R` (it must divide the hierarchical rank count, which is `G` unless `N_hier` is set) with it — for example `Anchors(G=64, dims=(4, 4, 4))`. Pass the modified anchor back into `run_all` to re-evaluate every primitive.
 
 ---
 

@@ -235,24 +235,24 @@ This is the plain statement of why per-job wiring helps: the job gets the ports 
          ┌────┴─────┐        ┌──────────┐        ┌──────────┐   │
          │ packet   ├────────┤ packet   ├────────┤ packet   ├───┘
          │ switch   │        │ switch   │        │ switch   │
-         │ ■ ■ ■ ■  │        │ ■ ■ ■ ■  │        │ ■ ■ ■ ■  │      L blocks, N/L ranks each,
+         │ ■ ■ ■ ■  │        │ ■ ■ ■ ■  │        │ ■ ■ ■ ■  │      R blocks, N/R ranks each,
          └──────────┘        └──────────┘        └──────────┘      U uplinks of rate b per block
 ```
 
-When the ranks sit behind packet switches and only the blocks are joined by circuits, the composition of `03_hierarchical_topologies.md` §2.1 stays as it is: inner reduce-scatter, outer all-reduce on the reduced payload $M L / N$, inner all-gather. A rank still has one NIC. What changes is the outer bandwidth. In an outer step all $N/L$ ranks of a block cross to the same partner block, so they share the circuits of that block pair:
+When the ranks sit behind packet switches and only the blocks are joined by circuits, the composition of `03_hierarchical_topologies.md` §2.1 stays as it is: inner reduce-scatter, outer all-reduce on the reduced payload $M R / N$, inner all-gather. A rank still has one NIC. What changes is the outer bandwidth. In an outer step all $N/R$ ranks of a block cross to the same partner block, so they share the circuits of that block pair:
 
-$$\mathrm{BW}\_{\mathrm{outer}} = \min\left( \mathrm{BW}\_{\mathrm{nic}},\\; \frac{u \lfloor U / w \rfloor b}{N/L} \right)$$
+$$\mathrm{BW}\_{\mathrm{outer}} = \min\left( \mathrm{BW}\_{\mathrm{nic}},\\; \frac{u \lfloor U / w \rfloor b}{N/R} \right)$$
 
 with $U$ the block's uplinks, $w$ the partner blocks it is wired to and $u$ the number the step drives. $\alpha_{\mathrm{outer}}$ is the latency of a path through the two blocks' own switches, with no spine traversal.
 
-Two pairings of wiring and schedule use the uplinks fully (for even $U$, and for $U$ a multiple of $L - 1$):
+Two pairings of wiring and schedule use the uplinks fully (for even $U$, and for $U$ a multiple of $R - 1$):
 
-- **Blocks wired as a ring, outer ring both ways:** $w = u = 2$, so $\mathrm{BW}\_{\mathrm{outer}} = \min(\mathrm{BW}\_{\mathrm{nic}},\\; U b\\,L/N)$, and the outer phase is `two_way_ring_all_reduce` with that rate as the budget.
-- **Uniform block mesh, direct exchange between blocks:** $w = u = L - 1$. A rank exchanges with its $L - 1$ counterparts in one step through its one NIC, so each pair gets $\mathrm{BW}\_{\mathrm{outer}}/(L-1)$, and the outer phase is `direct_exchange_all_reduce` at that pair rate.
+- **Blocks wired as a ring, outer ring both ways:** $w = u = 2$, so $\mathrm{BW}\_{\mathrm{outer}} = \min(\mathrm{BW}\_{\mathrm{nic}},\\; U b\\,R/N)$, and the outer phase is `two_way_ring_all_reduce` with that rate as the budget.
+- **Uniform block mesh, direct exchange between blocks:** $w = u = R - 1$. A rank exchanges with its $R - 1$ counterparts in one step through its one NIC, so each pair gets $\mathrm{BW}\_{\mathrm{outer}}/(R-1)$, and the outer phase is `direct_exchange_all_reduce` at that pair rate.
 
-In both pairings a rank addresses several partner blocks in one step through one NIC. The costs above charge one $\alpha_{\mathrm{outer}}$ for such a step, the convention of the two-tree rows in `00_summary.md` §4. Under the other convention of this series, one $\alpha$ for each partner served (`02_topology_mapping.md` §4.1), the direct exchange costs $2(L-1)\\,\alpha_{\mathrm{outer}}$ and the two-way ring $4 \lfloor L/2 \rfloor\\,\alpha_{\mathrm{outer}}$, with the same BW terms as long as the ranks of a block stagger the partner blocks they serve, so that all the uplinks stay busy (for $L \ge 3$; with two blocks a rank has one partner). The latency advantage of the block mesh is therefore a statement about endpoints that serve their partners concurrently and not a property of the wiring.
+In both pairings a rank addresses several partner blocks in one step through one NIC. The costs above charge one $\alpha_{\mathrm{outer}}$ for such a step, the convention of the two-tree rows in `00_summary.md` §4. Under the other convention of this series, one $\alpha$ for each partner served (`02_topology_mapping.md` §4.1), the direct exchange costs $2(R-1)\\,\alpha_{\mathrm{outer}}$ and the two-way ring $4 \lfloor R/2 \rfloor\\,\alpha_{\mathrm{outer}}$, with the same BW terms as long as the ranks of a block stagger the partner blocks they serve, so that all the uplinks stay busy (for $R \ge 3$; with two blocks a rank has one partner). The latency advantage of the block mesh is therefore a statement about endpoints that serve their partners concurrently and not a property of the wiring.
 
-A ring schedule on a uniform block mesh is the mismatch to avoid: it drives two of the $L - 1$ pair groups and leaves the rest of the uplinks idle. [JUPITER-EVOLVING] began with "a uniform mesh" for blocks of equal speed and radix, in which "every block pair has equal (within one) number of direct logical links", and now fits the block-to-block link counts to the traffic. Across its fleet, with traffic and topology engineering together, it reports 60% of traffic on the direct block-to-block path and the rest transiting one more block. This note prices direct paths only (§5).
+A ring schedule on a uniform block mesh is the mismatch to avoid: it drives two of the $R - 1$ pair groups and leaves the rest of the uplinks idle. [JUPITER-EVOLVING] began with "a uniform mesh" for blocks of equal speed and radix, in which "every block pair has equal (within one) number of direct logical links", and now fits the block-to-block link counts to the traffic. Across its fleet, with traffic and topology engineering together, it reports 60% of traffic on the direct block-to-block path and the rest transiting one more block. This note prices direct paths only (§5).
 
 ### 2.6 Worked comparison
 
