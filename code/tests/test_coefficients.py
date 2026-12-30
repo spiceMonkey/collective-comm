@@ -387,6 +387,156 @@ class CircuitSwitching(Close):
             self.assertEqual(sum(per_step) * 2 / F(g), F(g - 1, g), g)
             self.pair_is(pair(cc.two_way_ring_reduce_scatter, g), (hops, (g - 1) / g), f"G={g}")
 
+    def test_two_way_torus(self):
+        fns = (cc.two_way_torus_reduce_scatter, cc.two_way_torus_all_gather)
+        for dims in SHAPES + ((8, 8), (4, 4, 4), (2,), (1, 1, 5)):
+            n, hops = math.prod(dims), sum(d // 2 for d in dims)
+            for fn in fns:
+                self.pair_is(pair(fn, dims), (hops, (n - 1) / n), f"{fn.__name__} {dims}")
+            self.pair_is(pair(cc.two_way_torus_all_reduce, dims), (2 * hops, 2 * (n - 1) / n), f"all-reduce {dims}")
+        M, alpha, b = 16.0e6, 2.0e-6, 100.0e9
+        for g in GROUPS:                                 # one dimension is the two-way ring
+            self.close(cc.two_way_torus_all_reduce(M, (g,), alpha, b), cc.two_way_ring_all_reduce(M, g, alpha, b))
+            self.close(cc.two_way_torus_all_gather(M, (g,), alpha, b), cc.two_way_ring_all_gather(M, g, alpha, b))
+            self.close(cc.two_way_torus_reduce_scatter(M, (g,), alpha, b),
+                       cc.two_way_ring_reduce_scatter(M, g, alpha, b))
+        for dims in SHAPES:                              # the two-way ring applied to each dimension in turn
+            t, payload = 0.0, M
+            for d in dims:
+                t += cc.two_way_ring_reduce_scatter(payload, d, alpha, b)
+                payload /= d
+            self.close(cc.two_way_torus_reduce_scatter(M, dims, alpha, b), t, dims)
+            # the same wiring driven one way: half the rate, and never fewer steps
+            self.assertLess(cc.two_way_torus_all_reduce(M, dims, alpha, 2 * b), cc.torus_all_reduce(M, dims, alpha, b))
+        for fn in fns + (cc.two_way_torus_all_reduce,):
+            for dims in ((), (1,), (1, 1)):
+                self.assertEqual(fn(1.0, dims, 1.0, 1.0), 0.0, f"{fn.__name__} {dims}")
+            for bad in ((M, (4, 2.5), alpha, b), (M, (4, 0), alpha, b), (-1.0, (4, 4), alpha, b),
+                        (M, (4, 4), -1.0, b), (M, (4, 4), alpha, 0.0), (math.nan, (4, 4), alpha, b)):
+                with self.assertRaises(ValueError, msg=f"{fn.__name__} {bad}"):
+                    fn(*bad)
+
+    def test_two_way_torus_schedule(self):
+        """§2.2, by simulation on numbers: reduce the dimensions one after another, every ring both ways."""
+        import itertools
+        from fractions import Fraction as F
+        for dims in ((3, 3), (4, 4), (2, 3), (5, 2, 3), (4, 3, 2)):
+            n = math.prod(dims)
+            ranks = list(itertools.product(*map(range, dims)))
+            # held[r][shard] = the two halves of rank r's running sum; rank r starts with its own distinct numbers
+            held = {r: {q: [1 << i, 1 << i] for q in ranks} for i, r in enumerate(ranks)}
+            steps, rate_time = 0, F(0)                   # time in units of M/BW_dim, half of it for each direction
+            for axis, d in enumerate(dims):
+                hops = d // 2
+                moving = {}
+                for step in range(1, hops + 1):
+                    load = {}
+                    arrived = {}
+                    for r in ranks:
+                        for way in (1, -1):
+                            j = (r[axis] + way * (hops - step + 1)) % d       # the coordinate whose shards r forwards
+                            nxt = r[:axis] + ((r[axis] + way) % d,) + r[axis + 1:]
+                            for q in [q for q in held[r] if q[axis] == j]:
+                                mine = list(held[r][q])
+                                if step == 1 and d % 2 == 0:                  # opposite rank: half its shard each way
+                                    mine[0 if way == 1 else 1] = 0
+                                    size = F(1, 2 * n)
+                                else:
+                                    size = F(1, n)
+                                got = moving.get((r, way, q), [0, 0])
+                                out = [mine[0] + got[0], mine[1] + got[1]]
+                                load[(r, way)] = load.get((r, way), F(0)) + size
+                                arrived[(nxt, way, q)] = out
+                    moving = arrived
+                    steps += 1
+                    rate_time += max(load.values()) * 2
+                for r in ranks:                          # the last step ends at the destination
+                    mine = {}
+                    for q, own in held[r].items():
+                        if q[axis] == r[axis]:
+                            a, z = moving[(r, 1, q)], moving[(r, -1, q)]
+                            mine[q] = [own[0] + a[0] + z[0], own[1] + a[1] + z[1]]
+                    held[r] = mine
+            for r in ranks:                              # every contribution exactly once, on the owner only
+                self.assertEqual(held[r], {r: [2 ** n - 1, 2 ** n - 1]}, (dims, r))
+            self.pair_is(pair(cc.two_way_torus_reduce_scatter, dims), (steps, float(rate_time)), dims)
+
+    def test_split_vector_keeps_every_dimension_busy(self):
+        """§2.2: D parts, part q starting on dimension q, over D equal dimensions."""
+        M, a, bw = 16.0e6, 2.0e-6, 100.0e9
+        for d, D in ((8, 2), (4, 3), (3, 3), (5, 2)):
+            total, left = 0.0, [M / D] * D
+            for phase in range(D):
+                used = [(q + phase) % D for q in range(D)]
+                self.assertEqual(sorted(used), list(range(D)))          # one part on each dimension's circuits
+                times = [cc.two_way_ring_reduce_scatter(m, d, a, bw) for m in left]
+                self.close(min(times), max(times))                      # and all of them finish together
+                total += max(times)
+                left = [m / d for m in left]
+            self.close(cc.two_way_torus_reduce_scatter(M / D, (d,) * D, a, bw), total, (d, D))
+            n = d ** D                                                  # BW term: the whole budget D · BW_dim
+            self.close(total, D * (d // 2) * a + (n - 1) / n * M / (D * bw), (d, D))
+
+    def test_worked_comparison_table(self):
+        """§2.6 and §4.6: the printed microseconds, with one latency per step and with one per partner served."""
+        G, p, a, b, us = 64, 8, 2.0e-6, 100.0e9, 1e6
+        bw = lambda wired, used=1: cc.circuit_bw(p, b, wired, used)
+        rows = [  # cost at M, steps, partners a rank sends to in each step, (16 MB, 1 GB) and the same per partner
+            (lambda M: cc.two_way_ring_all_reduce(M, G, a, bw(2, 2)), 64, 2, (167.4, 2588.9), (295.4, 2716.9)),
+            (lambda M: cc.ring_all_reduce(M, G, a, bw(2)), 126, 1, (330.8, 5173.9), (330.8, 5173.9)),
+            (lambda M: cc.two_way_torus_all_reduce(M, (8, 8), a, bw(4, 2)), 16, 2, (110.8, 4953.9), (142.8, 4985.9)),
+            (lambda M: cc.torus_all_reduce(M, (8, 8), a, bw(4)), 28, 1, (213.5, 9899.7), (213.5, 9899.7)),
+            (lambda M: cc.two_way_torus_all_reduce(M, (4, 4, 4), a, bw(6, 2)), 12, 2, (181.5, 9867.7), (205.5, 9891.7)),
+            (lambda M: cc.torus_all_reduce(M, (4, 4, 4), a, bw(6)), 18, 1, (351.0, 19723.5), (351.0, 19723.5)),
+            (lambda M: cc.rabenseifner_all_reduce(M, G, a, bw(6)), 12, 1, (339.0, 19711.5), (339.0, 19711.5)),
+            (lambda M: cc.direct_exchange_all_reduce(M, G, a, b), 2, 63, (9.0, 316.5), (257.0, 564.5)),
+            (lambda M: cc.ring_relay_a2a(M, G, a, bw(2)), 32, 2, (384.0, 20064.0), (448.0, 20128.0)),
+            (lambda M: cc.torus_a2a(M, (4, 4, 4), a, bw(6)), 6, 6, (92.0, 5012.0), (152.0, 5072.0)),
+            (lambda M: cc.direct_exchange_a2a(M, G, a, b), 1, 63, (4.5, 158.2), (128.5, 282.2)),
+        ]
+        for i, (cost, steps, partners, one, each) in enumerate(rows):
+            self.close(cost(0.0), steps * a, f"row {i}")
+            for M, t_one, t_each in zip((16.0e6, 1.0e9), one, each):
+                self.assertAlmostEqual(cost(M) * us, t_one, delta=0.0501, msg=f"row {i}")
+                self.assertAlmostEqual((cost(M) + steps * (partners - 1) * a) * us, t_each, delta=0.0501, msg=f"row {i}")
+        # break-even dark times against the ring and against the 8 × 8 torus, both driven both ways
+        ring, torus = (rows[0][0](16.0e6), rows[2][0](16.0e6))
+        stacked = cc.rewired_cost("rabenseifner_all_reduce", 16.0e6, G, a, b, p, 0.0, 8)
+        self.assertAlmostEqual(cc.reconfiguration_break_even(ring, stacked, 10) * us, 10.4, delta=0.05)
+        self.assertAlmostEqual(cc.reconfiguration_break_even(torus, stacked, 10) * us, 4.7, delta=0.05)
+        # the split schedule of §2.2: each half of the vector starts on its own dimension
+        split = lambda M: cc.two_way_torus_all_reduce(M / 2, (8, 8), a, bw(4, 2))
+        self.assertAlmostEqual(split(16.0e6) * us, 71.4, delta=0.05)
+        self.assertAlmostEqual(split(1.0e9) * us, 2492.9, delta=0.05)
+        # ... and with one latency for each of the four partners a rank sends to in every step
+        self.assertAlmostEqual((split(16.0e6) + 48 * a) * us, 167.4, delta=0.05)
+        self.assertLess(split(1.0e9) + 48 * a, rows[0][0](1.0e9) + 64 * a)
+        self.assertAlmostEqual((torus + 16 * a) * us, 142.8, delta=0.0501)
+        for M in (1.0, 16.0e6, 1.0e9):
+            zero = cc.rewired_cost("rabenseifner_all_reduce", M, G, a, b, p, 0.0, 8)
+            self.assertAlmostEqual(cc.reconfiguration_break_even(split(M), zero, 10) / a, 0.4, places=9)
+        # §4.6, one latency per partner served: 63 peers per pass of the rotating exchange, one per Rabenseifner step
+        self.assertAlmostEqual((ring + 64 * a - stacked) / 10 * us, 23.2, delta=0.05)
+        self.assertAlmostEqual((torus + 16 * a - stacked) / 10 * us, 7.9, delta=0.05)
+        serial = (63 - cc.exchange_rounds(G, p)) * a
+        self.assertAlmostEqual(serial * us, 110.0, places=9)
+        rot = lambda M, passes: cc.rotating_exchange(M, G, a, b, p, 0.0, passes=passes) + passes * serial
+        self.assertAlmostEqual((ring + 64 * a - rot(16.0e6, 2)) / 14 * us, 0.2, delta=0.05)
+        for M, want in ((16.0e6, 0.9), (1.0e9, 528.0)):
+            self.assertAlmostEqual((rows[9][0](M) + 30 * a - rot(M, 1)) / 7 * us, want, delta=0.05)
+
+    def test_swapping_two_blocks(self):
+        """§3.3: write S out and read S in, against re-pointing the circuits."""
+        a, bw, t_r = 2.0e-6, 100.0e9, 10.0e-3
+        copy = lambda S: 2 * cc.p2p_hop(S, a, bw)
+        self.assertAlmostEqual(copy(8.0e9) * 1e3, 160.0, delta=0.05)
+        self.assertAlmostEqual(cc.attach_time(8.0e9, a, bw, t_r, read_fraction=0.25) * 1e3, 30.0, delta=0.05)
+        self.assertAlmostEqual(cc.p2p_hop(8.0e9, a, bw) * 1e3, 80.0, delta=0.05)     # nothing to write out
+        for f, size in ((0.0, 0.5e9), (0.25, 4e9 / 7), (1.0, 1.0e9)):
+            exact = (t_r - a) * bw / (2 - f)
+            self.assertLess(abs(exact - size) / size, 1e-3)
+            self.close(copy(exact), cc.attach_time(exact, a, bw, t_r, read_fraction=f), f)
+
     def test_circuit_bw(self):
         b = 10.0
         self.assertEqual(cc.circuit_bw(8, b, wired=2), 4 * b)             # one-direction ring: half the budget
@@ -930,6 +1080,9 @@ class Registry(Close):
         # ring on circuits driven both ways, whole budget (06_optical_circuit_switching.md §2.2)
         "two_way_ring_all_reduce": (512, 2 * R), "two_way_ring_all_gather": (256, R),
         "two_way_ring_reduce_scatter": (256, R),
+        # torus driven both ways, a third of the budget per dimension (06_optical_circuit_switching.md §2.2)
+        "two_way_torus_all_reduce": (24, 6 * R), "two_way_torus_all_gather": (12, 3 * R),
+        "two_way_torus_reduce_scatter": (12, 3 * R),
         # wired mesh with the budget spread over G − 1 = 511 peers (06_optical_circuit_switching.md §2.3)
         "direct_exchange_broadcast": (2, 2 * R), "direct_exchange_reduce": (2, 2 * R),
         "direct_exchange_all_reduce": (2, 2 * 511 / 512), "direct_exchange_all_gather": (1, 511 / 512),

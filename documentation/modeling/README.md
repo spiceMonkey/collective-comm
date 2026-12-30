@@ -79,7 +79,7 @@ Read `04_in_network_collectives.md` for SHARP's $O(N) \to O(1)$ hop-count collap
 | Fat-tree / Clos (leaf-spine, 3-tier) | `03_hierarchical_topologies.md` §1 |
 | Hierarchical AR (RS → sub-AR → AG) | `03_hierarchical_topologies.md` §2.1 |
 | In-network AR (SHARP / NVLS / INC) | `04_in_network_collectives.md` |
-| Two-way ring on circuits (RS / AG / AR) | `06_optical_circuit_switching.md` §2.2 |
+| Two-way ring and two-way torus on circuits (RS / AG / AR) | `06_optical_circuit_switching.md` §2.2 |
 | Direct exchange on a circuit-switched mesh (all six collectives) | `06_optical_circuit_switching.md` §2.3 |
 | Rewired logarithmic schedules; rotating exchange | `06_optical_circuit_switching.md` §4 |
 | Which function prices which case (fixed wiring, rewiring) | `06_optical_circuit_switching.md` §4.7 |

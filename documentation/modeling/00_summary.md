@@ -189,7 +189,7 @@ See `05_contention_and_congestion.md` §4 for the full calibration profile and �
 
 ## 9. Optical circuit switching
 
-A held circuit is a link; the switch is charged only through the port split and the rewiring time (`06_optical_circuit_switching.md`). $G$ is the group size ($N$ in §1–§8); $p$ ports of rate $b$ per rank, $B = p\\,b$ ($p$ even); $w$ partners wired, $k$ circuits on each; $s = \lceil \log_2 G \rceil$; $t_{\mathrm{R}}$ the dark time of a rewired port; one $\alpha_{\mathrm{link}}$ per step, however many partners the step drives. ($k$ and $s$ have these meanings in this section only.)
+A held circuit is a link; the switch is charged only through the port split and the rewiring time (`06_optical_circuit_switching.md`). $G$ is the group size ($N$ in §1–§8); $p$ ports of rate $b$ per rank, $B = p\\,b$ ($p$ even); $w$ partners wired, $k$ circuits on each; $s = \lceil \log_2 G \rceil$; $t_{\mathrm{R}}$ the dark time of a rewired port; one $\alpha_{\mathrm{link}}$ per step, however many partners the step drives (the tables of `06_optical_circuit_switching.md` §2.2, §2.6 and §4.6 also show one per partner). ($k$ and $s$ have these meanings in this section only.)
 
 $$\mathrm{BW}\_{\mathrm{pair}} = \left\lfloor \frac{p}{w} \right\rfloor b \qquad\qquad t_{\mathrm{rewired}} = t_{\mathrm{alg}}(\alpha_{\mathrm{link}},\\; k\\,b) + n_{\mathrm{R}}\\,t_{\mathrm{R}}$$
 
@@ -198,6 +198,7 @@ Fixed wiring is the case $n_{\mathrm{R}} = 0$ of the same cost. The functions fo
 | Wiring / schedule | Primitive | $n_\alpha$ | BW term | Rewirings | Source |
 |---|---|---|---|---|---|
 | Ring, both ways ($p \ge 2$) | RS / AG (AR: twice) | $\lfloor G/2 \rfloor$ | $(G-1)/G \cdot M/B$ | 0 | `06_optical_circuit_switching.md` §2.2 |
+| Torus of $D$ dimensions, both ways ($p \ge 2D$) | RS / AG (AR: twice) | $\sum_i \lfloor d_i/2 \rfloor$ | $(G-1)/G \cdot M/(2 \lfloor p/(2D) \rfloor b)$ | 0 | `06_optical_circuit_switching.md` §2.2 |
 | Hypercube ($p \ge \lceil \log_2 G \rceil = s$) | AR (Rabenseifner) | $2s$ | $2(G-1)/G \cdot M/(\lfloor p/s \rfloor b)$ | 0 | `06_optical_circuit_switching.md` §2.2 |
 | Mesh, direct exchange ($p \ge G-1$) | RS / AG / A2A | $1$ | $(M/G)/\mathrm{BW}\_{\mathrm{pair}}$ | 0 | `06_optical_circuit_switching.md` §2.3 |
 | Mesh, direct exchange | AR | $2$ | $2\\,(M/G)/\mathrm{BW}\_{\mathrm{pair}}$ | 0 | `06_optical_circuit_switching.md` §2.3 |

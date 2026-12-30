@@ -34,7 +34,7 @@ This README is a navigation guide; the methodology is published as the [Collecti
 | Full mesh | chiplet interposers, direct wiring | `02_topology_mapping.md` §4.1 | the star functions with α → α_link |
 | Bidirectional ring | pure-ring wiring (a 1-D torus) | `01_collective_algorithms.md` §7.1 | `ring_relay_a2a` |
 | Fat-tree / Clos | InfiniBand and Ethernet scale-out | `03_hierarchical_topologies.md` §1, App. B | per-tier (α, BW); oversubscription through `apply_eta` |
-| Optical circuit switch (wiring held, or rewired during a run) | Google Apollo / TPU v4, TopoOpt | `06_optical_circuit_switching.md` | `circuit_bw` with the ring / torus / logarithmic functions; `two_way_ring_*`; `direct_exchange_*`; `rewired_cost`, `rotating_exchange`, `reconfigurations_needed`, `reconfiguration_break_even`; `attach_time`, `attach_win_range_bytes`, `attach_break_even_bytes` |
+| Optical circuit switch (wiring held, or rewired during a run) | Google Apollo / TPU v4, TopoOpt | `06_optical_circuit_switching.md` | `circuit_bw` with the ring / torus / logarithmic functions; `two_way_ring_*`; `two_way_torus_*`; `direct_exchange_*`; `rewired_cost`, `rotating_exchange`, `reconfigurations_needed`, `reconfiguration_break_even`; `attach_time`, `attach_win_range_bytes`, `attach_break_even_bytes` |
 | Hierarchical: scale-up pods + scale-out Clos | NVL72 + InfiniBand SuperPOD, with pod-local or rail-optimized ToRs (the overview draws pod-local) | `03_hierarchical_topologies.md` §2–§3, App. A | `hierarchical_all_reduce*`, `hierarchical_all_gather*`, `hierarchical_reduce_scatter*` |
 
 **In-network collectives** (every primitive costs `2·α_switch` on one switch, `2k·α_switch` across `k` tiers)

@@ -263,6 +263,23 @@ PRIMITIVES: list[PrimitiveSpec] = [
         lambda a: cc.two_way_ring_reduce_scatter(a.M, a.G, a.alpha, a.bw),
         notes="ring wired on circuits and driven both ways, whole budget",
     ),
+    # Two-way torus (§2.2): the budget is split evenly over the dimensions, and
+    # one dimension (both its neighbours) carries data at a time.
+    PrimitiveSpec(
+        "AR", "two_way_torus_all_reduce", "06_optical_circuit_switching.md §2.2",
+        lambda a: cc.two_way_torus_all_reduce(a.M, a.dims, a.alpha, a.bw / len(a.dims)),
+        notes="bw = whole budget, split over dims (torus_* rows: bw per link)",
+    ),
+    PrimitiveSpec(
+        "AG", "two_way_torus_all_gather", "06_optical_circuit_switching.md §2.2",
+        lambda a: cc.two_way_torus_all_gather(a.M, a.dims, a.alpha, a.bw / len(a.dims)),
+        notes="bw = whole budget, split over dims (torus_* rows: bw per link)",
+    ),
+    PrimitiveSpec(
+        "RS", "two_way_torus_reduce_scatter", "06_optical_circuit_switching.md §2.2",
+        lambda a: cc.two_way_torus_reduce_scatter(a.M, a.dims, a.alpha, a.bw / len(a.dims)),
+        notes="bw = whole budget, split over dims (torus_* rows: bw per link)",
+    ),
     # Direct exchange on a wired mesh (§2.3): the budget is spread evenly over
     # the G − 1 peers (one transceiver group per peer), so a pair gets
     # bw / (G − 1). A cross-section only: at the default G a rank would need 511 ports.
